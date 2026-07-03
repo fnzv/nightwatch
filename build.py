@@ -7042,6 +7042,61 @@ def _rss_product_matches(v, cfg):
     return src_ok and kw_ok
 
 
+def write_404_page(base_url=BASE_URL):
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#0f172a">
+<title>Page not found — vulnfeed.it</title>
+<style>
+*{{box-sizing:border-box;margin:0;padding:0}}
+body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0f172a;color:#f1f5f9;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:2rem}}
+.box{{text-align:center;max-width:480px}}
+.logo{{font-size:1.6rem;font-weight:800;color:#f1f5f9;margin-bottom:2rem}}
+.logo span{{color:#60a5fa}}
+h1{{font-size:4rem;font-weight:800;color:#1e40af;line-height:1;margin-bottom:.5rem}}
+h2{{font-size:1.1rem;font-weight:600;color:#94a3b8;margin-bottom:1.5rem}}
+p{{font-size:.88rem;color:#64748b;line-height:1.6;margin-bottom:2rem}}
+.btns{{display:flex;gap:.75rem;flex-wrap:wrap;justify-content:center}}
+.btn{{display:inline-block;padding:.55rem 1.2rem;border-radius:7px;font-size:.85rem;font-weight:600;text-decoration:none}}
+.btn-primary{{background:#2563eb;color:#fff}}
+.btn-primary:hover{{background:#1d4ed8}}
+.btn-secondary{{background:#1e293b;color:#94a3b8;border:1px solid #334155}}
+.btn-secondary:hover{{color:#f1f5f9;border-color:#475569}}
+.cve-hint{{margin-top:1.5rem;font-size:.78rem;color:#475569}}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="logo">vuln<span>feed</span></div>
+  <h1>404</h1>
+  <h2>Page not found</h2>
+  <p>This CVE page or URL doesn't exist. It may have been removed, or the link might be wrong.</p>
+  <div class="btns">
+    <a class="btn btn-primary" href="{base_url}/">Live feed &rarr;</a>
+    <a class="btn btn-secondary" href="{base_url}/search.html">Search CVEs</a>
+  </div>
+  <p class="cve-hint">Looking for a specific CVE? Try the search above or enter<br>
+  <code style="color:#60a5fa">{base_url}/cve/CVE-YYYY-NNNNN.html</code></p>
+</div>
+<script>
+// If the path looks like a CVE, redirect to search for it
+(function(){{
+  var m = location.pathname.match(/\/(CVE-[\d-]+)/i);
+  if (m) window.location = '{base_url}/search.html#q=' + encodeURIComponent(m[1].toUpperCase());
+}})();
+</script>
+</body>
+</html>"""
+    with open("404.html", "w", encoding="utf-8") as f:
+        f.write(html)
+    log("  Written: 404.html")
+
+
 def write_product_rss_feeds(vulns, date_str, base_url=BASE_URL):
     os.makedirs("feed", exist_ok=True)
 
@@ -7929,6 +7984,7 @@ def main():
     write_llms_txt(vulns, date_str)
     write_product_rss_feeds(vulns, date_str)
     write_subscribe_page()
+    write_404_page()
     log("Writing vendor pages...")
     vendor_pages = write_vendor_pages(vulns, date_str)
     log("Writing CWE pages...")

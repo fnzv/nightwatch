@@ -3117,7 +3117,7 @@ document.getElementById("shareBtn").addEventListener("click",function(){
       if(unreadCount>0){
         const banner=document.getElementById("new-since-banner");
         const txt=document.getElementById("new-since-text");
-        const ago=timeAgo(_lastVisit/1000);
+        const ago=timeAgo(_lastVisit);
         if(txt)txt.innerHTML=`&#128197; <strong>${unreadCount} new vulnerabilities</strong> since your last visit ${ago}`;
         if(banner)banner.style.display="flex";
       }

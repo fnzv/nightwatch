@@ -33,19 +33,35 @@
     "pinned": true
   },
   {
-    "id": "ionstack-2025",
+    "id": "ionstack-2026",
     "aka": "IonStack",
     "title": "IonStack Part 2: Linux kernel io_uring exploit chain (nebusec research)",
     "description": "Security research into Linux kernel io_uring exploitation techniques, part 2 of the IonStack series. Covers privilege escalation primitives via io_uring subsystem.",
     "score": 7.8,
     "severity": "HIGH",
     "source": "Featured",
-    "published": "2025-01-01T00:00:00Z",
+    "published": "2026-07-07T00:00:00Z",
     "references": [
       "https://nebusec.ai/research/ionstack-part-2/"
     ],
     "url": "https://nebusec.ai/research/ionstack-part-2/",
     "affected": ["Linux kernel (io_uring)"],
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-53359",
+    "aka": "Januscape",
+    "title": "Januscape: Guest-to-Host Escape in KVM/x86",
+    "description": "Guest-to-host escape vulnerability in KVM/x86. Disclosed on oss-security as Januscape / CVE-2026-53359.",
+    "score": 7.0,
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-07-06T00:00:00Z",
+    "references": [
+      "https://www.openwall.com/lists/oss-security/2026/07/06/7"
+    ],
+    "url": "https://www.openwall.com/lists/oss-security/2026/07/06/7",
+    "affected": ["KVM/x86"],
     "pinned": true
   }
 ]

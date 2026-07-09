@@ -1448,10 +1448,15 @@ def fetch_openstack_ossa(months=3):
 # Dedup & sort
 # ---------------------------------------------------------------------------
 
+# Pattern 1: "Name / CVE-..." or "Name, CVE-..."  (GhostLock, Log4Shell style)
 _OSS_NAMED_RE = re.compile(
-    r'^(?:[Rr]e:\s*)?(?:[Ll]inux:\s*)?'   # strip common prefixes (case-insensitive manually)
-    r'([A-Z][A-Za-z0-9\-]+(?:\s+[A-Z][A-Za-z0-9\-]+)*)'  # CamelCase/UpperCase word(s) only
-    r'\s*[/,]\s*CVE-',                      # followed by / or , then CVE-
+    r'^(?:[Rr]e:\s*)?(?:[Ll]inux:\s*)?'
+    r'([A-Z][A-Za-z0-9\-]+(?:\s+[A-Z][A-Za-z0-9\-]+)*)'
+    r'\s*[/,]\s*CVE-',
+)
+# Pattern 2: "Name: description (CVE-...)"  (Januscape style)
+_OSS_NAMED_RE2 = re.compile(
+    r'^(?:[Rr]e:\s*)?([A-Z][A-Za-z0-9\-]+(?:\s+[A-Z][A-Za-z0-9\-]+)*):\s+\S',
 )
 _GENERIC_NAMES = frozenset([
     "linux", "linux kernel", "re", "kernel", "cve", "security", "advisory",
@@ -1462,14 +1467,22 @@ _GENERIC_NAMES = frozenset([
 
 def _oss_extract_vuln_name(subject):
     """Return a named vulnerability from an oss-security subject, or None."""
-    m = _OSS_NAMED_RE.match(subject.strip())
-    if not m:
-        return None
-    name = m.group(1).strip()
-    first_word = name.lower().split()[0]
-    if first_word in _GENERIC_NAMES or len(name) < 4:
-        return None
-    return name
+    s = subject.strip()
+    for pattern in (_OSS_NAMED_RE, _OSS_NAMED_RE2):
+        m = pattern.match(s)
+        if not m:
+            continue
+        name = m.group(1).strip()
+        first_word = name.lower().split()[0]
+        if first_word in _GENERIC_NAMES or len(name) < 4:
+            continue
+        if re.match(r'CVE-\d', name):        # skip raw CVE IDs
+            continue
+        # Pattern 2 extra check: CVE must appear somewhere in subject
+        if pattern is _OSS_NAMED_RE2 and not re.search(r'CVE-\d{4}-\d+', s):
+            continue
+        return name
+    return None
 
 
 def merge(vulns):

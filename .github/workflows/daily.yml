@@ -6,9 +6,6 @@ on:
   workflow_dispatch:        # manual run from Actions tab
   push:
     branches: [main]
-    paths:
-      - 'build.py'
-      - '.github/workflows/daily.yml'
 
 permissions:
   contents: write

@@ -2911,7 +2911,7 @@ function applyFilters(){
     if(aSev!=="ALL"&&SEV(v)!==aSev)return false;
     if(aSrc!=="ALL"&&v.source!==aSrc)return false;
     if(aSrcExcl&&v.source===aSrcExcl)return false;
-    if(maxAge!==Infinity&&(now2-(v._ts||0))>maxAge)return false;
+    if(!v.pinned&&maxAge!==Infinity&&(now2-(v._ts||0))>maxAge)return false;
     if(q){
       const hay=[v.id,v.title,v.description,v.aka||"",...(v.affected||[]),...(v.references||[])].join(" ").toLowerCase();
       return q.trim().split(/\\s+/).every(w=>hay.includes(w));

@@ -1705,7 +1705,8 @@ main{max-width:820px;margin:2rem auto;padding:0 1.5rem 4rem}
 .bMEDIUM{background:#d97706}.bLOW{background:#16a34a}.bUNKNOWN{background:#6b7280}
 .bscore{background:#1e293b;font-family:ui-monospace,monospace}
 .bsrc{background:#334155}.bkev{background:#7c3aed}
-.bpatch{background:#166534}.bnopatch{background:#7f1d1d}.bpoc{background:#dc2626}
+.bpatch{background:#166534}.bnopatch{background:#7f1d1d}.bpoc{background:#dc2626}.bpin{background:#7c3aed}
+.cve-aka{font-size:.85rem;color:#7c3aed;font-weight:700;margin-bottom:.35rem}
 h1{font-size:1.55rem;font-weight:800;letter-spacing:-.02em;margin-bottom:.4rem;line-height:1.25}
 .subtitle{font-size:.98rem;color:#475569;margin-bottom:1.3rem;font-weight:500}
 .desc-box{background:#fff;border:1px solid #e2e8f0;border-radius:10px;
@@ -1768,6 +1769,7 @@ ul.aff-list li{font-family:ui-monospace,monospace;font-size:.82rem;background:#f
 <main>
   <div class="badges">__CVE_BADGES__</div>
   <h1>__CVE_ID_ESC__</h1>
+  __CVE_AKA_HTML__
   <p class="subtitle">__CVE_TITLE_ESC__</p>
   <div class="desc-box">__CVE_DESC_ESC__</div>
 __CVE_AFFECTED_HTML__
@@ -1987,8 +1989,8 @@ def _vendor_key(v):
 
 
 def write_cve_pages(vulns, date_str, base_url=BASE_URL):
-    """Generate individual HTML pages for all proper CVE-YYYY-NNNNN entries."""
-    candidates = [v for v in vulns if v["id"].startswith("CVE-")]
+    """Generate individual HTML pages for CVE-YYYY-NNNNN entries and all pinned entries."""
+    candidates = [v for v in vulns if v["id"].startswith("CVE-") or v.get("pinned")]
     seen, unique = set(), []
     for v in candidates:
         if v["id"] not in seen:
@@ -2028,18 +2030,22 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL):
         title_short = title[:80] + ("…" if len(title) > 80 else "")
         meta_desc   = _xe((desc[:157] + "…") if len(desc) > 157 else desc)
 
+        aka = v.get("aka") or ""
         badges_html  = f'<span class="b b{_xe(sev)}">{_xe(sev)}</span>'
         if score is not None:
             badges_html += f' <span class="b bscore">{score:.1f}</span>'
         badges_html += f' <span class="b bsrc">{_xe(src)}</span>'
         if badge:
             badges_html += f' <span class="b bkev">{_xe(badge)}</span>'
+        if v.get("pinned"):
+            badges_html += ' <span class="b bpin">FEATURED</span>'
         if v.get("patch") is True:
             badges_html += ' <span class="b bpatch">PATCH ✓</span>'
         elif v.get("patch") is False:
             badges_html += ' <span class="b bnopatch">NO FIX</span>'
         if v.get("poc"):
             badges_html += ' <span class="b bpoc" title="Public proof-of-concept exploit exists on GitHub">PoC</span>'
+        aka_html = f'<div class="cve-aka">a.k.a. <strong>{_xe(aka)}</strong></div>' if aka else ""
 
         if aff:
             aff_html = "  <h2>Affected Products</h2><ul class='aff-list'>" + \
@@ -2065,19 +2071,22 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL):
         else:
             fix_html = ""
 
+        aka_prefix = f"{aka} / " if aka else ""
         ld = {
             "@context": "https://schema.org",
             "@type": "Article",
-            "headline": f"{cve_id}: {title_short}",
+            "headline": f"{aka_prefix}{cve_id}: {title_short}",
             "description": desc[:200],
             "datePublished": pub_fmt,
             "url": f"{base_url}/cve/{cve_id}.html",
             "publisher": {"@type": "Organization", "name": "vulnfeed", "url": base_url},
         }
+        if aka:
+            ld["alternateName"] = aka
 
         sev_label   = sev.capitalize()
         score_label = f" {score:.1f}" if score is not None else ""
-        title_tag   = f"{cve_id} — {sev_label}{score_label} — {title_short} | vulnfeed"
+        title_tag   = f"{aka_prefix}{cve_id} — {sev_label}{score_label} — {title_short} | vulnfeed"
         explainer   = _cve_explainer(v, pub_fmt)
 
         vkey    = _vendor_key(v)
@@ -2087,10 +2096,12 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL):
         page = _CVE_PAGE_HTML
         page = page.replace("__CVE_TITLE_TAG__",      _xe(title_tag))
         page = page.replace("__CVE_META_DESC__",       meta_desc)
-        page = page.replace("__CVE_OG_TITLE__",        _xe(f"{cve_id}: {title_short}"))
+        og_title = f"{aka} ({cve_id}): {title_short}" if aka else f"{cve_id}: {title_short}"
+        page = page.replace("__CVE_OG_TITLE__",        _xe(og_title))
         page = page.replace("__CVE_CANONICAL__",       f"{base_url}/cve/{cve_id}.html")
         page = page.replace("__CVE_JSON_LD__",         json.dumps(ld, ensure_ascii=False))
         page = page.replace("__CVE_BADGES__",          badges_html)
+        page = page.replace("__CVE_AKA_HTML__",        aka_html)
         page = page.replace("__CVE_ID_ESC__",          _xe(cve_id))
         page = page.replace("__CVE_TITLE_ESC__",       _xe(title))
         page = page.replace("__CVE_DESC_ESC__",        _xe(desc))

@@ -2,8 +2,8 @@
   {
     "id": "CVE-2026-43499",
     "aka": "GhostLock",
-    "title": "GhostLock: Linux kernel stack-UAF and LPE in kernels 2.6.39–7.1 (rtmutex)",
-    "description": "Stack use-after-free and local privilege escalation in the Linux kernel rtmutex subsystem affecting kernels 2.6.39 through 7.1. Disclosed on oss-security as GhostLock / CVE-2026-43499.",
+    "title": "GhostLock: Linux kernel stack-UAF and LPE (rtmutex, kernels 2.6.39–7.1)",
+    "description": "Stack use-after-free and local privilege escalation in the Linux kernel rtmutex subsystem, affecting kernels 2.6.39 through 7.1. Disclosed on oss-security as GhostLock.",
     "score": 7.8,
     "severity": "HIGH",
     "source": "Featured",
@@ -16,27 +16,30 @@
     "pinned": true
   },
   {
-    "id": "bad-epoll-2026",
+    "id": "CVE-2026-46242",
     "aka": "BadEpoll",
-    "title": "BadEpoll: Linux kernel use-after-free via epoll edge-trigger",
-    "description": "Use-after-free vulnerability in the Linux kernel epoll subsystem triggered via edge-triggered event handling. PoC published on GitHub by J-jaeyoung.",
+    "title": "BadEpoll: Linux kernel epoll race-condition UAF — root on Linux, Android, Chrome sandbox escape",
+    "description": "Race-condition use-after-free in the Linux kernel epoll subsystem (ep_remove). Lets an unprivileged process become root on Linux desktops, servers, and Android. Also chainable from Chrome's renderer sandbox. Submitted as a 0-day to Google kernelCTF. One of roughly ten public bugs that can root Android.",
     "score": 7.8,
     "severity": "HIGH",
     "source": "Featured",
     "published": "2026-06-24T00:00:00Z",
     "references": [
-      "https://github.com/J-jaeyoung/bad-epoll"
+      "https://github.com/J-jaeyoung/bad-epoll",
+      "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/?id=07712db80857d5d09ae08f3df85a708ecfc3b61f",
+      "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-46242",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-46242"
     ],
     "url": "https://github.com/J-jaeyoung/bad-epoll",
-    "affected": ["Linux kernel"],
+    "affected": ["Linux kernel (epoll)", "Android", "Chrome renderer sandbox"],
     "poc": true,
     "pinned": true
   },
   {
     "id": "ionstack-2026",
     "aka": "IonStack",
-    "title": "IonStack Part 2: Linux kernel io_uring exploit chain (nebusec research)",
-    "description": "Security research into Linux kernel io_uring exploitation techniques, part 2 of the IonStack series. Covers privilege escalation primitives via io_uring subsystem.",
+    "title": "IonStack Part 2: Linux kernel io_uring privilege escalation exploit chain",
+    "description": "Security research into Linux kernel io_uring exploitation techniques, part 2 of the IonStack series by nebusec. Covers full privilege escalation exploit primitives via io_uring subsystem.",
     "score": 7.8,
     "severity": "HIGH",
     "source": "Featured",
@@ -51,18 +54,20 @@
   {
     "id": "CVE-2026-53359",
     "aka": "Januscape",
-    "title": "Januscape: Guest-to-Host Escape in KVM/x86",
-    "description": "Guest-to-host escape vulnerability in KVM/x86. Disclosed on oss-security as Januscape / CVE-2026-53359.",
+    "title": "Januscape: KVM/x86 guest-to-host escape (Intel + AMD) — kvmCTF 0-day",
+    "description": "Use-after-free in KVM/x86 shadow MMU emulation. Lets a guest VM escape to the host via guest-side actions alone, corrupting the host kernel's shadow page tables. First public guest-to-host exploit confirmed on both Intel and AMD. Successfully used as a 0-day in Google kvmCTF. Threatens multi-tenant x86 clouds (GCP, AWS) running untrusted guests with nested virtualisation exposed.",
     "score": 7.0,
     "severity": "HIGH",
     "source": "Featured",
     "published": "2026-07-06T00:00:00Z",
     "references": [
       "https://github.com/V4bel/Januscape",
-      "https://www.openwall.com/lists/oss-security/2026/07/06/7"
+      "https://www.openwall.com/lists/oss-security/2026/07/06/7",
+      "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-53359"
     ],
     "url": "https://github.com/V4bel/Januscape",
-    "affected": ["KVM/x86"],
+    "affected": ["KVM/x86 (Intel + AMD)", "Multi-tenant x86 cloud hosts"],
+    "poc": true,
     "pinned": true
   }
 ]

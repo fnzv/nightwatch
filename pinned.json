@@ -58,9 +58,10 @@
     "source": "Featured",
     "published": "2026-07-06T00:00:00Z",
     "references": [
+      "https://github.com/V4bel/Januscape",
       "https://www.openwall.com/lists/oss-security/2026/07/06/7"
     ],
-    "url": "https://www.openwall.com/lists/oss-security/2026/07/06/7",
+    "url": "https://github.com/V4bel/Januscape",
     "affected": ["KVM/x86"],
     "pinned": true
   }

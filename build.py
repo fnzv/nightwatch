@@ -2608,7 +2608,8 @@ const HEALTH=__HEALTH__;
 function _toTS(s){if(!s)return 0;var d=new Date(/Z$|[+-]\d{2}:?\d{2}$/.test(s)?s:s+"Z");return d.getTime()||0;}
 NEWS.forEach(n=>{n._ts=_toTS(n.published)});
 
-const _lastVisit=parseInt(localStorage.getItem("vf_lastVisit")||"0");
+let _lastVisit=parseInt(localStorage.getItem("vf_lastVisit")||"0");
+if(_lastVisit>0&&_lastVisit<1e12)_lastVisit*=1000; // migrate seconds→ms if stored by old code
 const _reviewed=new Set(JSON.parse(localStorage.getItem("vf_reviewed")||"[]"));
 function _saveReviewed(){localStorage.setItem("vf_reviewed",JSON.stringify([..._reviewed].slice(-3000)));}
 function _markReviewed(id,cardEl){

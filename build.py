@@ -1448,8 +1448,33 @@ def fetch_openstack_ossa(months=3):
 # Dedup & sort
 # ---------------------------------------------------------------------------
 
+_OSS_NAMED_RE = re.compile(
+    r'^(?:[Rr]e:\s*)?(?:[Ll]inux:\s*)?'   # strip common prefixes (case-insensitive manually)
+    r'([A-Z][A-Za-z0-9\-]+(?:\s+[A-Z][A-Za-z0-9\-]+)*)'  # CamelCase/UpperCase word(s) only
+    r'\s*[/,]\s*CVE-',                      # followed by / or , then CVE-
+)
+_GENERIC_NAMES = frozenset([
+    "linux", "linux kernel", "re", "kernel", "cve", "security", "advisory",
+    "multiple", "several", "various", "new", "update", "patch", "vulnerability",
+    "vulnerabilities", "disclosure", "exploit", "poc", "bug", "issue", "flaw",
+])
+
+
+def _oss_extract_vuln_name(subject):
+    """Return a named vulnerability from an oss-security subject, or None."""
+    m = _OSS_NAMED_RE.match(subject.strip())
+    if not m:
+        return None
+    name = m.group(1).strip()
+    first_word = name.lower().split()[0]
+    if first_word in _GENERIC_NAMES or len(name) < 4:
+        return None
+    return name
+
+
 def merge(vulns):
-    """Deduplicate by CVE ID (highest CVSS wins); merge CISA badge into NVD entry."""
+    """Deduplicate by CVE ID (highest CVSS wins); merge CISA badge and oss-security
+    named-vulnerability aliases into the winning entry."""
     by_cve = {}
     others = []
 
@@ -1466,16 +1491,64 @@ def merge(vulns):
             old_score = existing.get("score") or 0
             if new_score > old_score:
                 badge = existing.get("badge") or v.get("badge")
+                aka   = existing.get("aka") or v.get("aka")
                 by_cve[vid] = dict(v)
                 if badge:
                     by_cve[vid]["badge"] = badge
-            elif v.get("badge") and not existing.get("badge"):
-                existing["badge"] = v["badge"]
+                if aka:
+                    by_cve[vid]["aka"] = aka
+            else:
+                if v.get("badge") and not existing.get("badge"):
+                    existing["badge"] = v["badge"]
+
+            # Always propagate pinned/aka from whichever entry has them
+            if v.get("pinned") and not existing.get("pinned"):
+                existing["pinned"] = True
+            if v.get("aka") and not existing.get("aka"):
+                existing["aka"] = v["aka"]
+
+            # Enrich with named-vulnerability name from oss-security subject
+            if v.get("source") == "OSS-Security":
+                name = _oss_extract_vuln_name(v.get("title") or "")
+                if name and not existing.get("aka"):
+                    existing["aka"] = name
+                # Always add oss-security thread URL to references
+                oss_url = v.get("url") or (v.get("references") or [None])[0]
+                if oss_url:
+                    refs = existing.setdefault("references", [])
+                    if oss_url not in refs:
+                        refs.append(oss_url)
 
     SEV = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
     combined = list(by_cve.values()) + others
     combined.sort(key=lambda v: (SEV.get(v.get("severity", "UNKNOWN"), 4), -(v.get("score") or 0)))
     return combined
+
+
+# ---------------------------------------------------------------------------
+# Pinned / manually-curated vulnerabilities (pinned.json)
+# ---------------------------------------------------------------------------
+
+def load_pinned(path="pinned.json"):
+    """Load manually curated vulnerability entries from pinned.json.
+
+    Each entry follows the same schema as vulns.json entries.  Set
+    ``"pinned": true`` to force the card to the top of the homepage feed.
+    """
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            entries = json.load(f)
+        for e in entries:
+            e.setdefault("source", "Featured")
+            e.setdefault("severity", "UNKNOWN")
+            e.setdefault("pinned", True)
+        log(f"  Pinned entries: {len(entries)} from {path}")
+        return entries
+    except Exception as ex:
+        log(f"  pinned.json error: {ex}")
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -2211,6 +2284,8 @@ kbd{background:#f1f5f9;padding:.1rem .3rem;border-radius:3px;border:1px solid #c
 .bnopatch{background:#7f1d1d;font-size:.62rem}
 .bpoc{background:#dc2626;font-size:.62rem}
 .bunread{background:#4f46e5;font-size:.62rem}
+.bpin{background:#7c3aed;font-size:.62rem}
+.caka{font-size:.72rem;color:#7c3aed;font-weight:600;margin-bottom:.1rem}
 .fix-cmd{display:flex;align-items:center;gap:.4rem;margin-top:.3rem;background:#0c1221;
   border:1px solid #1e3a5f;border-radius:5px;padding:.28rem .55rem;overflow:hidden}
 .fix-cmd code{font-family:ui-monospace,monospace;font-size:.72rem;color:#86efac;
@@ -2658,6 +2733,8 @@ function card(v){
   const pc=v.poc?`<span class="b bpoc" title="Public proof-of-concept exploit exists on GitHub">PoC</span>`:"";
   const ur=v._unread?`<span class="b bunread" title="New since your last visit">UNREAD</span>`:"";
   const wl=isWatched(v)?`<span class="b bwl">&#9733;</span>`:"";
+  const pin=v.pinned?`<span class="b bpin" title="Manually curated — notable named vulnerability">FEATURED</span>`:"";
+  const aka=v.aka?`<div class="caka">a.k.a. <strong>${esc(v.aka)}</strong></div>`:"";
   const aff=(v.affected||[]).slice(0,6).map(a=>`<span class="chip">${esc(a)}</span>`).join("");
   const rfs=(v.references||[]).filter(Boolean).slice(0,3).map(u=>`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(host(u))}</a>`).join(" &middot; ");
   const ttl=v.title&&v.title!==v.description?`<div class="ctitle">${esc(v.title)}</div>`:"";
@@ -2669,7 +2746,7 @@ function card(v){
   const discussBtn=hasCvePage(v)?`<a class="share-btn" href="/cve/${v.id}.html#giscus-frame" title="Discuss" onclick="event.stopPropagation()" aria-label="Open discussion"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></a>`:"";
   const watchedCls=isWatched(v)?" watched":"";
   const reviewBtn=`<button class="review-btn" title="Mark as reviewed" onclick="event.stopPropagation();_markReviewed('${esc(v.id)}',this.closest('.card'))" aria-label="Mark as reviewed">✕</button>`;
-  return `<div class="card${watchedCls}" data-sev="${SEV(v)}" onclick="this.classList.toggle('expanded')"><div class="ctop"><div style="display:flex;align-items:center;gap:.3rem"><a class="cid" href="${esc(v.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(v.id)}</a>${shareBtn}${discussBtn}</div><div class="bdgs">${wl}${ur}${nw}${tr}${pc}${sc}${sv}${sr}${ep}${xp}${pt}</div>${reviewBtn}</div>${ttl}${dsc}${aff?`<div class="chips">${aff}</div>`:""}${fixHtml}${rfs?`<div class="refs">${rfs}</div>`:""}${dt}</div>`;
+  return `<div class="card${watchedCls}" data-sev="${SEV(v)}" onclick="this.classList.toggle('expanded')"><div class="ctop"><div style="display:flex;align-items:center;gap:.3rem"><a class="cid" href="${esc(v.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(v.id)}</a>${shareBtn}${discussBtn}</div><div class="bdgs">${wl}${ur}${pin}${nw}${tr}${pc}${sc}${sv}${sr}${ep}${xp}${pt}</div>${reviewBtn}</div>${aka}${ttl}${dsc}${aff?`<div class="chips">${aff}</div>`:""}${fixHtml}${rfs?`<div class="refs">${rfs}</div>`:""}${dt}</div>`;
 }
 
 function newsItem(n){
@@ -2717,7 +2794,8 @@ const DEMOTE=[
 ];
 
 function priority(v){
-  const hay=[v.id,v.title,v.description,...(v.affected||[])].join(" ").toLowerCase();
+  if(v.pinned)return 3;
+  const hay=[v.id,v.title,v.description,v.aka||"",...(v.affected||[])].join(" ").toLowerCase();
   if(DEMOTE.some(t=>hay.includes(t)))return -1;
   if(BOOST2.some(t=>hay.includes(t)))return 2;
   if(BOOST1.some(t=>hay.includes(t)))return 1;
@@ -2835,7 +2913,7 @@ function applyFilters(){
     if(aSrcExcl&&v.source===aSrcExcl)return false;
     if(maxAge!==Infinity&&(now2-(v._ts||0))>maxAge)return false;
     if(q){
-      const hay=[v.id,v.title,v.description,...(v.affected||[]),...(v.references||[])].join(" ").toLowerCase();
+      const hay=[v.id,v.title,v.description,v.aka||"",...(v.affected||[]),...(v.references||[])].join(" ").toLowerCase();
       return q.trim().split(/\\s+/).every(w=>hay.includes(w));
     }
     return true;
@@ -2852,7 +2930,7 @@ function applyFilters(){
   // so source pills and range pills stay visually highlighted as the user left them.
   if(visData.length===0&&!aNew&&!aWlOnly&&aSev==="ALL"&&!userPickedRange){
     function _matchWords(v,words){
-      const hay=[v.id,v.title,v.description,...(v.affected||[]),...(v.references||[])].join(" ").toLowerCase();
+      const hay=[v.id,v.title,v.description,v.aka||"",...(v.affected||[]),...(v.references||[])].join(" ").toLowerCase();
       return words.every(w=>hay.includes(w));
     }
     function _matchQ(v){return q?_matchWords(v,q.trim().split(/\s+/)):true;}
@@ -7820,6 +7898,7 @@ def main():
     fresh += fetch_juniper()
     fresh += fetch_openstack_ossa(months=3)
     fresh += fetch_openstack_ossn(months=3)
+    fresh += load_pinned()
 
     log(f"Fresh total: {len(fresh)}")
 

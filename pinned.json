@@ -1,5 +1,168 @@
 [
   {
+    "id": "CVE-2026-99999",
+    "aka": "PwnEscape",
+    "title": "PwnEscape: Linux kernel IPv4 checksum-offload bug corrupts network header (skb_checksum_help)",
+    "description": "In the Linux kernel's IPv4 stack, a packet with bad checksum metadata can cause skb_checksum_help to corrupt the network header. The upstream fix validates checksum_start before completing the checksum. Ubuntu lists linux, linux-aws, linux-azure, linux-gcp, linux-oracle and linux-raspi as vulnerable on 16.04 LTS through 26.10, with no fixed package yet. A public PoC exists; run it only in a disposable VM.",
+    "score": 9.3,
+    "severity": "CRITICAL",
+    "source": "Featured",
+    "published": "2026-10-15T00:00:00Z",
+    "references": [
+      "https://ubuntu.com/security/CVE-2026-99999",
+      "https://github.com/PeronGH/CVE-2026-99999",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-99999"
+    ],
+    "url": "https://ubuntu.com/security/CVE-2026-99999",
+    "affected": ["Linux kernel (IPv4)", "Ubuntu 16.04 LTS – 26.10", "linux-aws", "linux-azure", "linux-gcp", "linux-oracle", "linux-raspi"],
+    "poc": true,
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-104935",
+    "title": "Ivanti Connect Secure authentication bypass — exploited zero-day chained to root RCE",
+    "description": "Authentication bypass in Ivanti Connect Secure, disclosed October 13, 2026. Volexity reports threat actor UTA0576 chaining it with two other flaws since at least October 3 to get unauthenticated root code execution on fully patched gateways, re-exploiting per command and tampering with logs to evade Ivanti's Integrity Checker Tool. Affects 22.8R2.4 and earlier, 25.1.2.2 and earlier, 25.1.1.1 and earlier. One privilege escalation flaw in the chain is still unpatched.",
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-10-13T00:00:00Z",
+    "references": [
+      "https://hub.ivanti.com/s/article/Security-Advisory-Ivanti-Connect-Secure-CVE-2026-104935?language=en_US",
+      "https://www.bleepingcomputer.com/news/security/ivanti-warns-of-connect-secure-zero-day-exploited-in-attacks/",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-104935"
+    ],
+    "url": "https://hub.ivanti.com/s/article/Security-Advisory-Ivanti-Connect-Secure-CVE-2026-104935?language=en_US",
+    "affected": ["Ivanti Connect Secure ≤ 22.8R2.4", "Ivanti Connect Secure ≤ 25.1.2.2", "Ivanti Connect Secure ≤ 25.1.1.1"],
+    "badge": "ACTIVELY EXPLOITED",
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-104286",
+    "title": "FortiMail zero-day: unauthenticated arbitrary file write via path traversal (no patch yet)",
+    "description": "Path traversal with NULL-byte handling in FortiMail lets an unauthenticated attacker write arbitrary files on the underlying system via crafted HTTP/HTTPS requests, which can lead to command execution. Exploited in the wild before a fix existed; added to CISA KEV on October 1, 2026. Affects FortiMail 8.0.0–8.0.1, 7.6.0–7.6.6 and 7.4.0–7.4.8. Fixed builds were announced as upcoming; apply Fortinet's workaround and restrict management interface exposure.",
+    "score": 9.8,
+    "severity": "CRITICAL",
+    "source": "Featured",
+    "published": "2026-10-01T00:00:00Z",
+    "references": [
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-104286",
+      "https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=CVE-2026-104286",
+      "https://labs.cloudsecurityalliance.org/research/csa-research-note-fortimail-zero-day-cve-2026-104286-2026100/",
+      "https://thehackernews.com/2026/10/critical-fortimail-zero-day-flaw.html"
+    ],
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-104286",
+    "affected": ["FortiMail 8.0.0–8.0.1", "FortiMail 7.6.0–7.6.6", "FortiMail 7.4.0–7.4.8"],
+    "badge": "ACTIVELY EXPLOITED",
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-76519",
+    "title": "Cisco Secure Email Gateway: unauthenticated arbitrary file write via crafted email attachment (AMP)",
+    "description": "A flaw in the Advanced Malware Protection (AMP) feature of Cisco Secure Email Gateway lets an unauthenticated, remote attacker write arbitrary files on the underlying OS by sending an email with a crafted attachment when the file reputation service is enabled. Added to CISA KEV on October 14, 2026.",
+    "score": 9.8,
+    "severity": "CRITICAL",
+    "source": "Featured",
+    "published": "2026-10-14T00:00:00Z",
+    "references": [
+      "https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-esa-afw-zqYJkjxp",
+      "https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=CVE-2026-76519",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-76519"
+    ],
+    "url": "https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-esa-afw-zqYJkjxp",
+    "affected": ["Cisco Secure Email Gateway (AsyncOS)", "C195 / C395 / C695", "C100V / C300V virtual appliances"],
+    "badge": "ACTIVELY EXPLOITED",
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-0322",
+    "title": "Palo Alto PAN-OS management interface RCE as root",
+    "description": "Remote code execution in the management interface of Palo Alto Networks PAN-OS lets an authenticated attacker with network access run arbitrary code as root on the firewall. Added to CISA KEV on October 14, 2026. Risk is greatly reduced by restricting the management interface to trusted internal IPs.",
+    "score": 8.6,
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-10-14T00:00:00Z",
+    "references": [
+      "https://security.paloaltonetworks.com/CVE-2026-0322",
+      "https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=CVE-2026-0322",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-0322"
+    ],
+    "url": "https://security.paloaltonetworks.com/CVE-2026-0322",
+    "affected": ["Palo Alto Networks PAN-OS"],
+    "badge": "ACTIVELY EXPLOITED",
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-102764",
+    "title": "BeyondTrust Remote Support: unvalidated internal messages allow file operations on the appliance",
+    "description": "Internal components of BeyondTrust Remote Support do not adequately validate the origin of messages they receive, which under the right conditions lets an attacker perform file operations on the appliance. Added to CISA KEV on October 15, 2026. Remote-support tools are a common initial-access target for ransomware groups.",
+    "score": 9.3,
+    "severity": "CRITICAL",
+    "source": "Featured",
+    "published": "2026-10-15T00:00:00Z",
+    "references": [
+      "https://www.beyondtrust.com/blog/entry/bt26-05",
+      "https://beyondtrustcorp.service-now.com/csm?id=csm_kb_article&sysparm_article=KB0024066",
+      "https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=CVE-2026-102764",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-102764"
+    ],
+    "url": "https://www.beyondtrust.com/blog/entry/bt26-05",
+    "affected": ["BeyondTrust Remote Support"],
+    "badge": "ACTIVELY EXPLOITED",
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-96951",
+    "title": "Windows Shell Mark-of-the-Web bypass — exploited zero-day (October 2026 Patch Tuesday)",
+    "description": "Security feature bypass in Windows Shell that lets attacker-supplied files evade Mark of the Web, so Windows skips the warnings and restrictions normally applied to untrusted downloads. Delivered via crafted files over email or messaging or attacker-controlled sites; the victim must open the content. Exploited as a zero-day before the October 13, 2026 patch and added to CISA KEV the same day. Affects Windows 10, Windows 11 and Windows Server 2012 R2 through 2025.",
+    "score": 8.8,
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-10-13T00:00:00Z",
+    "references": [
+      "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-96951",
+      "https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=CVE-2026-96951",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-96951"
+    ],
+    "url": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-96951",
+    "affected": ["Windows 10", "Windows 11", "Windows Server 2012 R2 – 2025"],
+    "badge": "ACTIVELY EXPLOITED",
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-21589",
+    "title": "Atlassian Data Center products: unauthenticated access to files in the web root",
+    "description": "Bitbucket, Confluence, Jira Service Management, Jira Software, Bamboo and Crowd Data Center, plus Crucible and Fisheye, let an unauthenticated attacker access specific files within the web application root in affected versions. Added to CISA KEV on October 15, 2026; a public PoC exists and EPSS is above the 96th percentile.",
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-10-15T00:00:00Z",
+    "references": [
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-21589",
+      "https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=CVE-2026-21589"
+    ],
+    "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-21589",
+    "affected": ["Bitbucket DC", "Confluence DC", "Jira Software DC", "Jira Service Management DC", "Bamboo DC", "Crowd DC", "Crucible / Fisheye"],
+    "badge": "ACTIVELY EXPLOITED",
+    "poc": true,
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-88771",
+    "title": "Citrix NetScaler: two more exploited flaws (CVE-2026-88771 + CVE-2026-88772)",
+    "description": "CISA added two Citrix NetScaler flaws to KEV on September 27, 2026: CVE-2026-88771 (improper input validation) and CVE-2026-88772 (improper restriction of operations within the bounds of a memory buffer). Citrix has observed exploitation on unmitigated appliances. This is NetScaler's third KEV appearance in four weeks.",
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-09-27T00:00:00Z",
+    "references": [
+      "https://www.cisa.gov/news-events/alerts/2026/09/27/cisa-adds-two-known-exploited-vulnerabilities-catalog",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-88771",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-88772",
+      "https://safeguard.sh/resources/blog/citrix-netscaler-kev-cve-2026-88771-88772-88779"
+    ],
+    "url": "https://www.cisa.gov/news-events/alerts/2026/09/27/cisa-adds-two-known-exploited-vulnerabilities-catalog",
+    "affected": ["Citrix NetScaler ADC", "Citrix NetScaler Gateway", "CVE-2026-88772"],
+    "badge": "ACTIVELY EXPLOITED",
+    "pinned": true
+  },
+  {
     "id": "CVE-2026-43499",
     "aka": "GhostLock",
     "title": "GhostLock: Linux kernel stack-UAF and LPE (rtmutex, kernels 2.6.39–7.1)",

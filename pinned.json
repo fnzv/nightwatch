@@ -46,6 +46,41 @@
     "pinned": true
   },
   {
+    "id": "CVE-2026-143532",
+    "title": "Linux kernel TCP port hijack by unprivileged users (4.11 to 7.4-rc3, any configuration)",
+    "description": "Disclosed on oss-security on December 7, 2026: an unprivileged local user can hijack TCP ports in the Linux kernel. Affects kernels from 4.11 up to 7.4-rc3 regardless of configuration. Fixes are in stable releases; check the advisory for your branch.",
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-12-07T00:00:00Z",
+    "references": [
+      "https://www.openwall.com/lists/oss-security/2026/12/07/3",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-143532"
+    ],
+    "url": "https://www.openwall.com/lists/oss-security/2026/12/07/3",
+    "affected": [
+      "Linux kernel (TCP) 4.11 – 7.4-rc3"
+    ],
+    "pinned": true
+  },
+  {
+    "id": "use-after-rebirth",
+    "aka": "Use-After-Rebirth",
+    "title": "Use-After-Rebirth: a past-life local privilege escalation bug class in Linux TCP/IP",
+    "description": "A bug class in the Linux TCP/IP stack where a socket is reused after its role or address family changes, disclosed on oss-security on December 9, 2026 after the linux-distros embargo expired. The write-up covers local privilege escalation and CVE-2026-143204 and CVE-2026-143466. Check the advisory for fixed stable versions and for PoC details.",
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-12-09T00:00:00Z",
+    "references": [
+      "https://www.openwall.com/lists/oss-security/2026/12/09/12"
+    ],
+    "url": "https://www.openwall.com/lists/oss-security/2026/12/09/12",
+    "affected": [
+      "Linux kernel (TCP/IP)"
+    ],
+    "poc": true,
+    "pinned": true
+  },
+  {
     "id": "CVE-2026-147577",
     "title": "Fortinet FortiAnalyzer/FortiManager: unauthenticated admin command execution via improper authentication",
     "description": "Fortinet FortiAnalyzer and FortiManager contain an improper authentication vulnerability that allows an unauthenticated attacker to execute administrative commands on the affected device via crafted HTTP or HTTPS requests. Added to CISA KEV on 2026-12-10; CISA due date 2026-12-13.",

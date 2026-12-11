@@ -27,6 +27,25 @@
     "pinned": true
   },
   {
+    "id": "CVE-2026-52910",
+    "title": "Linux kernel BPF reuseport race condition: use-after-free leading to local root",
+    "description": "Race condition in the Linux kernel BPF reuseport mechanism: detaching a cBPF program while readers may still access it causes a use-after-free and memory corruption. A local attacker can escalate privileges and potentially get root. Added to CISA KEV on 2026-12-09; CISA due date 2026-12-12.",
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-12-09T00:00:00Z",
+    "references": [
+      "https://git.kernel.org/stable/c/08264d5bba0bdd3a79bc2984fee09286aba0c4eb",
+      "https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=CVE-2026-52910",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-52910"
+    ],
+    "url": "https://git.kernel.org/stable/c/08264d5bba0bdd3a79bc2984fee09286aba0c4eb",
+    "affected": [
+      "Linux kernel (BPF reuseport)"
+    ],
+    "badge": "ACTIVELY EXPLOITED",
+    "pinned": true
+  },
+  {
     "id": "CVE-2026-147577",
     "title": "Fortinet FortiAnalyzer/FortiManager: unauthenticated admin command execution via improper authentication",
     "description": "Fortinet FortiAnalyzer and FortiManager contain an improper authentication vulnerability that allows an unauthenticated attacker to execute administrative commands on the affected device via crafted HTTP or HTTPS requests. Added to CISA KEV on 2026-12-10; CISA due date 2026-12-13.",
@@ -194,6 +213,26 @@
     "url": "https://support.broadcom.com/web/ecx/support-content-notification/-/external/content/SecurityAdvisories/0/39495",
     "affected": [
       "Broadcom VMware vCenter"
+    ],
+    "badge": "ACTIVELY EXPLOITED",
+    "pinned": true
+  },
+  {
+    "id": "CVE-2026-46300",
+    "title": "Linux kernel ESP shared-fragment flaw: page-cache modification, chained with PHP bugs to root webshells",
+    "description": "Missing variable initialization in the Linux kernel: the shared-fragment marker is not preserved during socket buffer coalescing, so ESP input processing decrypts shared fragments in place and can modify page-cache-backed data. CISA notes it can be chained with CVE-2026-109618 and CVE-2026-109619 (PHP) to implant webshells and run commands as root. Added to CISA KEV on 2026-10-28.",
+    "severity": "HIGH",
+    "source": "Featured",
+    "published": "2026-10-28T00:00:00Z",
+    "references": [
+      "https://git.kernel.org/stable/c/3599e6b3cc1ada96883d496a50a210d3afbb6987",
+      "https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=CVE-2026-46300",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-46300"
+    ],
+    "url": "https://git.kernel.org/stable/c/3599e6b3cc1ada96883d496a50a210d3afbb6987",
+    "affected": [
+      "Linux kernel (ESP / skb coalescing)",
+      "PHP (chained: CVE-2026-109618, CVE-2026-109619)"
     ],
     "badge": "ACTIVELY EXPLOITED",
     "pinned": true

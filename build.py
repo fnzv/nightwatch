@@ -1542,6 +1542,36 @@ def merge(vulns):
 # Pinned / manually-curated vulnerabilities (pinned.json)
 # ---------------------------------------------------------------------------
 
+PIN_EXPLOITED_TTL_DAYS = 45
+
+
+def _pin_expired(e, today):
+    """Return True if a pinned entry should no longer be shown.
+
+    Rules:
+      * ``"expires": "YYYY-MM-DD"`` hides the entry after that date.
+      * ``"expires": null`` or ``"never"`` keeps it forever.
+      * With no ``expires`` key, entries badged ACTIVELY EXPLOITED roll off
+        PIN_EXPLOITED_TTL_DAYS after their published date.  Named research
+        entries (no badge) never expire unless ``expires`` is set.
+    """
+    if "expires" in e:
+        exp = e["expires"]
+        if exp in (None, "", "never"):
+            return False
+        try:
+            return today > datetime.strptime(str(exp)[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return False
+    if e.get("badge") == "ACTIVELY EXPLOITED":
+        try:
+            pub = datetime.strptime(str(e.get("published", ""))[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return False
+        return today > pub + timedelta(days=PIN_EXPLOITED_TTL_DAYS)
+    return False
+
+
 def load_pinned(path="pinned.json"):
     """Load manually curated vulnerability entries from pinned.json.
 
@@ -1553,12 +1583,20 @@ def load_pinned(path="pinned.json"):
     try:
         with open(path, encoding="utf-8") as f:
             entries = json.load(f)
+        today = datetime.now(timezone.utc).date()
+        kept, expired = [], []
         for e in entries:
             e.setdefault("source", "Featured")
             e.setdefault("severity", "UNKNOWN")
             e.setdefault("pinned", True)
-        log(f"  Pinned entries: {len(entries)} from {path}")
-        return entries
+            if _pin_expired(e, today):
+                expired.append(e.get("id", "?"))
+                continue
+            kept.append(e)
+        if expired:
+            log(f"  Pinned entries expired (hidden): {', '.join(expired)}")
+        log(f"  Pinned entries: {len(kept)} from {path}")
+        return kept
     except Exception as ex:
         log(f"  pinned.json error: {ex}")
         return []

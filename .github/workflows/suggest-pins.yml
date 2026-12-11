@@ -1,0 +1,43 @@
+name: Suggest Featured CVEs
+
+on:
+  schedule:
+    - cron: '17 7 * * 1,4'  # Mondays and Thursdays
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  suggest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Generate suggestions and add them to pinned.json
+        run: python3 suggest_pins.py --days 7 --top 6 --apply --report suggestions.md
+
+      - name: Open a PR for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet pinned.json; then
+            echo "No new candidates."
+            exit 0
+          fi
+          branch="suggest-pins-$(date +%Y%m%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add pinned.json
+          git commit -m "Suggest featured CVEs from CISA KEV"
+          git push -u origin "$branch"
+          gh pr create --title "Suggested featured CVEs ($(date +%Y-%m-%d))" \
+            --body "$(cat suggestions.md)
+
+          Review the entries in pinned.json (titles, severity, kernel/oss-security items) before merging. Exploited pins expire automatically after 45 days."

@@ -2448,12 +2448,19 @@ kbd{background:#f1f5f9;padding:.1rem .3rem;border-radius:3px;border:1px solid #c
   padding:0 .1rem;line-height:1}
 .wl-tag button:hover{color:#f87171}
 #wl-hits{font-size:.72rem;color:#a8a29e;margin-left:.3rem}
+#wl-share{display:none;font-size:.72rem;color:#a8a29e;cursor:pointer;background:none;border:1px solid #44403c;border-radius:5px;padding:.2rem .55rem}
+#wl-share:hover{color:#e7e5e4;border-color:#78716c}
+.wl-preset{font-size:.7rem;color:#a8a29e;cursor:pointer;background:none;border:1px dashed #44403c;border-radius:999px;padding:.1rem .55rem}
+.wl-preset:hover{color:#f59e0b;border-color:#f59e0b}
+#wl-banner{display:none;align-items:center;gap:.75rem;flex-wrap:wrap;background:#292524;border-bottom:1px solid #f59e0b55;color:#fde68a;font-size:.8rem;padding:.45rem 2rem}
+#wl-banner button{font-size:.72rem;color:#f59e0b;cursor:pointer;background:none;border:1px solid #f59e0b;border-radius:5px;padding:.15rem .55rem}
+#wl-banner button:hover{background:#f59e0b;color:#1e293b}
 #wl-only{font-size:.72rem;color:#f59e0b;cursor:pointer;background:none;border:1px solid #f59e0b;
   border-radius:5px;padding:.2rem .55rem;font-weight:600}
 #wl-only.on{background:#f59e0b;color:#1e293b}
 
 @media(max-width:640px){
-  header,#chart-wrap,.bar,.stats,#grid,#wl-panel{padding-left:1rem;padding-right:1rem}
+  header,#chart-wrap,.bar,.stats,#grid,#wl-panel,#wl-banner{padding-left:1rem;padding-right:1rem}
   #grid{grid-template-columns:1fr}
 }
 /* Subscribe modal */
@@ -2539,8 +2546,11 @@ __CWE_INDEX_HTML__
   <input id="wl-input" type="text" placeholder="add keyword…" autocomplete="off" spellcheck="false">
   <button id="wl-add">Add</button>
   <button id="wl-only">Show only</button>
+  <button id="wl-share" title="Copy a link that loads this watchlist elsewhere">Share</button>
   <span id="wl-hits"></span>
+  <div id="wl-presets" style="display:flex;flex-wrap:wrap;gap:.3rem;flex-basis:100%"></div>
 </div>
+<div id="wl-banner"><span id="wl-banner-text"></span><button id="wl-banner-btn">Show only mine</button></div>
 
 <div id="chart-wrap">
   <div id="chart-title">Vulnerabilities — last 14 days</div>
@@ -2778,11 +2788,16 @@ function copyLink(btn,path){
   }).catch(()=>prompt("Copy link:",url));
 }
 
-function isWatched(v){
-  if(!watchlist.length)return false;
-  const hay=[v.id,v.title,v.description,...(v.affected||[])].join(" ").toLowerCase();
-  return watchlist.some(kw=>hay.includes(kw));
+let _wlVer=0;
+function wlMatches(v){
+  if(!watchlist.length)return [];
+  if(v._wlv!==_wlVer){
+    const hay=[v.id,v.title,v.description,v.aka||"",...(v.affected||[])].join(" ").toLowerCase();
+    v._wlm=watchlist.filter(kw=>hay.includes(kw));v._wlv=_wlVer;
+  }
+  return v._wlm;
 }
+function isWatched(v){return wlMatches(v).length>0;}
 function card(v){
   if(_reviewed.has(v.id))return"";
   const sc=v.score!=null?`<span class="b bsc">${v.score.toFixed(1)}</span>`:"";
@@ -2795,7 +2810,8 @@ function card(v){
   const pt=v.patch===true?`<span class="b bpatch">PATCH ✓</span>`:v.patch===false?`<span class="b bnopatch">NO FIX</span>`:"";
   const pc=v.poc?`<span class="b bpoc" title="Public proof-of-concept exploit exists on GitHub">PoC</span>`:"";
   const ur=v._unread?`<span class="b bunread" title="New since your last visit">UNREAD</span>`:"";
-  const wl=isWatched(v)?`<span class="b bwl">&#9733;</span>`:"";
+  const _wm=wlMatches(v);
+  const wl=_wm.length?`<span class="b bwl" title="Matches your watchlist: ${esc(_wm.join(", "))}">&#9733; ${esc(_wm[0])}${_wm.length>1?" +"+(_wm.length-1):""}</span>`:"";
   const pin=v.pinned?`<span class="b bpin" title="Manually curated — notable named vulnerability">FEATURED</span>`:"";
   const aka=v.aka?`<div class="caka">a.k.a. <strong>${esc(v.aka)}</strong></div>`:"";
   const aff=(v.affected||[]).slice(0,6).map(a=>`<span class="chip">${esc(a)}</span>`).join("");
@@ -2858,6 +2874,7 @@ const DEMOTE=[
 
 function priority(v){
   if(v.pinned)return 3;
+  if(isWatched(v))return 2.5;
   const hay=[v.id,v.title,v.description,v.aka||"",...(v.affected||[])].join(" ").toLowerCase();
   if(DEMOTE.some(t=>hay.includes(t)))return -1;
   if(BOOST2.some(t=>hay.includes(t)))return 2;
@@ -2871,17 +2888,44 @@ let aSev="ALL",aSrc="ALL",aSrcExcl=null,aRange="7D",aSort="DATE",aNew=false,aWlO
 
 // --- Watchlist ---
 let watchlist=JSON.parse(localStorage.getItem("vf_watchlist")||"[]");
-function saveWl(){localStorage.setItem("vf_watchlist",JSON.stringify(watchlist));}
+function saveWl(){_wlVer++;try{localStorage.setItem("vf_watchlist",JSON.stringify(watchlist));}catch(_){}}
+const WL_PRESETS=["linux kernel","ubuntu","debian","nginx","openssh","kubernetes","docker","fortinet","cisco","vmware","windows","exchange","apache","postgres"];
+function wlClean(kw){return String(kw||"").trim().toLowerCase().slice(0,40);}
+// Import a shared watchlist from the URL (#wl=nginx,ubuntu) before filters rewrite the hash
+(function(){
+  const m=/(?:^|&)wl=([^&]*)/.exec(location.hash.slice(1));
+  if(!m)return;
+  let added=0;
+  decodeURIComponent(m[1]).split(",").slice(0,20).forEach(k=>{k=wlClean(k);if(k&&!watchlist.includes(k)){watchlist.push(k);added++;}});
+  if(added){saveWl();window._wlImported=added;}
+})();
 function renderWlTags(){
   const ct=document.getElementById("wl-tags");
   ct.innerHTML=watchlist.map((kw,i)=>
     `<span class="wl-tag">${esc(kw)}<button onclick="removeWl(${i})" title="Remove">&#10005;</button></span>`
   ).join("");
+  const pr=document.getElementById("wl-presets");
+  pr.innerHTML=WL_PRESETS.filter(p=>!watchlist.includes(p)).map(p=>
+    `<button class="wl-preset" onclick="addWl('${p}')">+ ${esc(p)}</button>`).join("");
+  document.getElementById("wl-share").style.display=watchlist.length?"inline-block":"none";
   updateWlHits();
 }
+function addWl(kw){
+  kw=wlClean(kw);
+  if(kw&&!watchlist.includes(kw)&&watchlist.length<40){watchlist.push(kw);saveWl();renderWlTags();applyFilters();}
+}
 function updateWlHits(){
-  const hits=watchlist.length?D.filter(isWatched).length:0;
-  document.getElementById("wl-hits").textContent=watchlist.length?`${hits} match${hits!==1?"es":""}${aWlOnly?" (filtered)":""}` :"";
+  const all=watchlist.length?D.filter(isWatched):[];
+  const recent=all.filter(v=>(Date.now()-(v._ts||0))<=6048e5);
+  const xpl=recent.filter(v=>v.badge).length;
+  document.getElementById("wl-hits").textContent=watchlist.length?`${all.length} match${all.length!==1?"es":""}${aWlOnly?" (filtered)":""}` :"";
+  wlPill.innerHTML="&#9733;&nbsp;Watchlist"+(recent.length?" ("+recent.length+")":"");
+  const bn=document.getElementById("wl-banner");
+  if(watchlist.length&&recent.length){
+    document.getElementById("wl-banner-text").innerHTML=`&#9733; <strong>${recent.length} item${recent.length!==1?"s":""}</strong> in the last 7 days match your watchlist`+(xpl?` &mdash; <strong>${xpl} actively exploited</strong>`:"");
+    document.getElementById("wl-banner-btn").textContent=aWlOnly?"Show all":"Show only mine";
+    bn.style.display="flex";
+  }else bn.style.display="none";
 }
 function removeWl(i){watchlist.splice(i,1);saveWl();renderWlTags();applyFilters();}
 const wlOnlyBtn=document.getElementById("wl-only");
@@ -2894,16 +2938,23 @@ wlPill.addEventListener("click",()=>{
 });
 document.getElementById("wl-add").addEventListener("click",()=>{
   const inp=document.getElementById("wl-input");
-  const kw=inp.value.trim().toLowerCase();
-  if(kw&&!watchlist.includes(kw)){watchlist.push(kw);saveWl();renderWlTags();applyFilters();}
+  inp.value.split(",").forEach(addWl);
   inp.value="";inp.focus();
 });
+document.getElementById("wl-share").addEventListener("click",function(){
+  const url=location.origin+location.pathname+"#wl="+encodeURIComponent(watchlist.join(","));
+  const b=this,prev=b.textContent;
+  (navigator.clipboard?navigator.clipboard.writeText(url):Promise.reject()).then(()=>{b.textContent="Link copied";setTimeout(()=>b.textContent=prev,1500);}).catch(()=>prompt("Copy link:",url));
+});
+document.getElementById("wl-banner-btn").addEventListener("click",()=>wlOnlyBtn.click());
 document.getElementById("wl-input").addEventListener("keydown",ev=>{
   if(ev.key==="Enter"){document.getElementById("wl-add").click();}
 });
 wlOnlyBtn.addEventListener("click",()=>{
-  aWlOnly=!aWlOnly;wlOnlyBtn.classList.toggle("on",aWlOnly);applyFilters();
+  aWlOnly=!aWlOnly;wlOnlyBtn.classList.toggle("on",aWlOnly);
+  wlOnlyBtn.textContent=aWlOnly?"Show all":"Show only";applyFilters();
 });
+if(window._wlImported){wlPanel.classList.add("open");wlPill.classList.add("on");}
 renderWlTags();
 
 // --- Source health dots ---

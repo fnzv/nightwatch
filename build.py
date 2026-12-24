@@ -23,6 +23,10 @@ import xml.etree.ElementTree as ET
 HISTORICAL_DIR = "historical"
 BASE_URL = "https://vulnfeed.it"
 
+# Homepage "FEATURED" cards: how many, and how recent they must be
+FEATURED_COUNT = 4
+FEATURED_DAYS = 21
+
 
 def _xe(s):
     """Escape text for HTML content / attribute values."""
@@ -1564,6 +1568,68 @@ def load_pinned(path="pinned.json"):
         return []
 
 
+def _hotness(v):
+    """Rank how 'hot' a vulnerability is: exploitation first, then PoC, EPSS, CVSS."""
+    s = 0.0
+    if v.get("badge"):            # ACTIVELY EXPLOITED (CISA KEV / vendor)
+        s += 100
+    if v.get("poc"):
+        s += 30
+    if v.get("aka"):              # named vulnerability
+        s += 10
+    s += (v.get("epss") or 0) * 100
+    s += (v.get("score") or 0) * 3
+    if v.get("severity") == "CRITICAL":
+        s += 5
+    return s
+
+
+def select_featured(vulns, n=FEATURED_COUNT, days=FEATURED_DAYS):
+    """Keep only the n latest/hottest vulns from the last `days` days as FEATURED.
+
+    Manual entries from pinned.json published inside the window always win a
+    slot (newest first); remaining slots go to the hottest recent vulns, at
+    most one per vendor. Older pinned.json entries lose the FEATURED flag but
+    stay ``curated`` so their CVE pages keep being generated.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+
+    def recent(v):
+        dt = _parse_pub_date(v.get("published"))
+        if dt and dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return bool(dt and dt >= cutoff)
+
+    def eligible(v):
+        return (v.get("badge") or v.get("poc") or (v.get("epss") or 0) >= 0.1
+                or (v.get("score") or 0) >= 9.0)
+
+    manual = sorted((v for v in vulns if v.get("pinned") and recent(v)),
+                    key=lambda v: v.get("published") or "", reverse=True)
+    chosen = manual[:n]
+    vendors = {_vendor_key(v) for v in chosen} - {None}
+    for v in sorted((v for v in vulns if not v.get("pinned") and recent(v) and eligible(v)),
+                    key=_hotness, reverse=True):
+        if len(chosen) >= n:
+            break
+        vk = _vendor_key(v)
+        if vk and vk in vendors:
+            continue
+        chosen.append(v)
+        if vk:
+            vendors.add(vk)
+
+    chosen_ids = {id(v) for v in chosen}
+    for v in vulns:
+        if v.get("pinned") and id(v) not in chosen_ids:
+            v.pop("pinned")
+            v["curated"] = True
+    for v in chosen:
+        v["pinned"] = True
+    log(f"  Featured ({len(manual)} manual in window): " + ", ".join(v["id"] for v in chosen))
+    return chosen
+
+
 # ---------------------------------------------------------------------------
 # NVD enrichment — fill in missing CVSS for Ubuntu/Debian/OpenStack CVEs
 # ---------------------------------------------------------------------------
@@ -1990,7 +2056,8 @@ def _vendor_key(v):
 
 def write_cve_pages(vulns, date_str, base_url=BASE_URL):
     """Generate individual HTML pages for CVE-YYYY-NNNNN entries and all pinned entries."""
-    candidates = [v for v in vulns if v["id"].startswith("CVE-") or v.get("pinned")]
+    candidates = [v for v in vulns
+                  if v["id"].startswith("CVE-") or v.get("pinned") or v.get("curated")]
     seen, unique = set(), []
     for v in candidates:
         if v["id"] not in seen:
@@ -2758,7 +2825,7 @@ function card(v){
   const pc=v.poc?`<span class="b bpoc" title="Public proof-of-concept exploit exists on GitHub">PoC</span>`:"";
   const ur=v._unread?`<span class="b bunread" title="New since your last visit">UNREAD</span>`:"";
   const wl=isWatched(v)?`<span class="b bwl">&#9733;</span>`:"";
-  const pin=v.pinned?`<span class="b bpin" title="Manually curated — notable named vulnerability">FEATURED</span>`:"";
+  const pin=v.pinned?`<span class="b bpin" title="Featured: one of the hottest vulnerabilities of the last few weeks">FEATURED</span>`:"";
   const aka=v.aka?`<div class="caka">a.k.a. <strong>${esc(v.aka)}</strong></div>`:"";
   const aff=(v.affected||[]).slice(0,6).map(a=>`<span class="chip">${esc(a)}</span>`).join("");
   const rfs=(v.references||[]).filter(Boolean).slice(0,3).map(u=>`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(host(u))}</a>`).join(" &middot; ");
@@ -8056,6 +8123,10 @@ def main():
             v["poc"] = True
     poc_count = sum(1 for v in vulns if v.get("poc"))
     log(f"  PoC available: {poc_count}")
+
+    # --- Featured cards: only the latest/hottest few from the last FEATURED_DAYS ---
+    log(f"Selecting featured vulns (top {FEATURED_COUNT}, last {FEATURED_DAYS} days)...")
+    select_featured(vulns)
 
     # --- Vendor fix commands: propagate from advisories to CVE entries ---
     # Ubuntu/Debian advisories have USN/DSA ids and carry fix cmds; Red Hat entries

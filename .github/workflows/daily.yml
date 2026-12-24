@@ -65,6 +65,10 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
+      - name: Ping IndexNow with new pages
+        continue-on-error: true  # search-engine ping is best effort
+        run: python3 indexnow.py
+
       - name: Fail run if snapshot was not saved
         if: steps.snapshot.outcome == 'failure'
         run: |

@@ -1821,7 +1821,14 @@ _CVE_PAGE_HTML = """\
 <meta property="og:title" content="__CVE_OG_TITLE__">
 <meta property="og:description" content="__CVE_META_DESC__">
 <meta property="og:type" content="article">
-<meta name="twitter:card" content="summary">
+<meta property="og:url" content="__CVE_CANONICAL__">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
+<meta name="robots" content="__CVE_ROBOTS__">
 <link rel="canonical" href="__CVE_CANONICAL__">
 <link rel="alternate" type="application/rss+xml" title="vulnfeed" href="__BASE_URL__/feed.xml">
 <script type="application/ld+json">__CVE_JSON_LD__</script>
@@ -1897,6 +1904,13 @@ ul.aff-list li{font-family:ui-monospace,monospace;font-size:.82rem;background:#f
 .rel-table tr:hover td{background:#f8fafc}
 .rel-table .cve-link{font-family:ui-monospace,monospace;font-size:.74rem;font-weight:700;color:#2563eb;text-decoration:none;white-space:nowrap}
 .rel-table .cve-link:hover{text-decoration:underline}
+.sub-box{margin:1.4rem 0;padding:1rem 1.1rem;border:1px solid #bfdbfe;background:#eff6ff;border-radius:10px}
+.sub-box h2{margin:0 0 .25rem;font-size:.95rem;color:#1e3a8a}
+.sub-box p{margin:0 0 .7rem;font-size:.8rem;color:#475569}
+.sub-box form{display:flex;gap:.5rem;flex-wrap:wrap}
+.sub-box input{flex:1 1 220px;min-width:0;padding:.5rem .7rem;border:1px solid #cbd5e1;border-radius:6px;font-size:.85rem}
+.sub-box button{padding:.5rem 1rem;border:0;border-radius:6px;background:#2563eb;color:#fff;font-weight:700;font-size:.85rem;cursor:pointer}
+.sub-box .sub-ok{display:none;font-size:.85rem;color:#166534;font-weight:600}
 </style>
 </head>
 <body>
@@ -1918,6 +1932,26 @@ __CVE_REFS_HTML__
     Source: <strong>__CVE_SRC_ESC__</strong> &middot;
     Feed updated: <strong>__BUILD_DATE__</strong>
   </div>
+  <div class="sub-box" id="cve-sub">
+    <h2>Know when the next one is exploited</h2>
+    <p>Free email alerts for critical &amp; actively exploited vulnerabilities, plus a weekly digest. Unsubscribe anytime.</p>
+    <form id="cve-sub-form"><input type="email" name="email" required placeholder="you@company.com" aria-label="Email address"><button type="submit">Subscribe</button></form>
+    <div class="sub-ok">&#10003; Check your inbox to confirm your subscription.</div>
+  </div>
+  <script>(function(){
+    var box=document.getElementById("cve-sub");
+    try{if(localStorage.getItem("vf_subscribed")==="1"){box.style.display="none";return;}}catch(_){}
+    var f=document.getElementById("cve-sub-form");
+    f.addEventListener("submit",function(e){
+      e.preventDefault();
+      var b=f.querySelector("button");b.disabled=true;b.textContent="Sending…";
+      var body=new URLSearchParams({email:f.email.value,embed:"1"});
+      function done(){try{localStorage.setItem("vf_subscribed","1");}catch(_){}
+        f.style.display="none";box.querySelector(".sub-ok").style.display="block";
+        if(window.gtag)gtag("event","sign_up",{method:"cve_page"});}
+      fetch("https://buttondown.com/api/emails/embed-subscribe/vulnfeed",{method:"POST",body:body}).then(done).catch(done);
+    });
+  })();</script>
   __CVE_EXPLAINER_HTML__
 __CVE_DEEP_DIVE_HTML__
   <div class="cta">
@@ -2126,6 +2160,22 @@ def _vendor_key(v):
     return key if len(key) >= 3 else None
 
 
+def cve_page_indexable(v):
+    """Should search engines index this CVE page?
+
+    Pages that only repeat NVD's text (low/unknown severity, not exploited, no
+    PoC, negligible EPSS, no fix command) are thin duplicates of NVD and can
+    drag down how Google rates the whole site. They stay reachable for
+    visitors but get noindex and are left out of the sitemap.
+    """
+    return bool(
+        v.get("badge") or v.get("poc") or v.get("pinned") or v.get("curated")
+        or v.get("aka") or v.get("fix")
+        or (v.get("score") or 0) >= 7.0
+        or (v.get("epss") or 0) >= 0.01
+    )
+
+
 def write_cve_pages(vulns, date_str, base_url=BASE_URL):
     """Generate individual HTML pages for CVE-YYYY-NNNNN entries and all pinned entries."""
     candidates = [v for v in vulns
@@ -2238,6 +2288,8 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL):
         og_title = f"{aka} ({cve_id}): {title_short}" if aka else f"{cve_id}: {title_short}"
         page = page.replace("__CVE_OG_TITLE__",        _xe(og_title))
         page = page.replace("__CVE_CANONICAL__",       f"{base_url}/cve/{cve_id}.html")
+        page = page.replace("__CVE_ROBOTS__",
+                            "index,follow" if cve_page_indexable(v) else "noindex,follow")
         page = page.replace("__CVE_JSON_LD__",         json.dumps(ld, ensure_ascii=False))
         page = page.replace("__CVE_BADGES__",          badges_html)
         page = page.replace("__CVE_AKA_HTML__",        aka_html)
@@ -2301,7 +2353,11 @@ def write_sitemap(cve_pages, date_str, base_url=BASE_URL, vendor_pages=None,
         entries.append(url_entry(f"{base_url}/digest/{d}.html", "weekly", "0.5"))
     for w in (weekly_digest_weeks or []):
         entries.append(url_entry(f"{base_url}/digest/week-{w}.html", "weekly", "0.6"))
+    skipped = 0
     for v in cve_pages:
+        if not cve_page_indexable(v):
+            skipped += 1   # noindex page: keep it out of the sitemap
+            continue
         pub = (v.get("published") or "")[:10]
         lm = pub if len(pub) == 10 else date_str
         entries.append(url_entry(f"{base_url}/cve/{v['id']}.html", "weekly", "0.8", lastmod=lm))
@@ -2311,7 +2367,31 @@ def write_sitemap(cve_pages, date_str, base_url=BASE_URL, vendor_pages=None,
         f.write('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n')
         f.write("\n".join(entries))
         f.write("\n</urlset>")
-    log(f"  Written: sitemap.xml ({len(entries)} URLs)")
+    log(f"  Written: sitemap.xml ({len(entries)} URLs, {skipped} thin CVE pages excluded)")
+
+
+def write_indexnow_urls(cve_pages, date_str, base_url=BASE_URL, hours=6):
+    """List URLs for indexnow.py (run after deploy) to submit.
+
+    Hub pages change every build; CVE pages are included only when indexable
+    and published in the last `hours` (one build cycle + margin) or featured,
+    so each new CVE page is pinged about once rather than on every build.
+    """
+    urls = [f"{base_url}/", f"{base_url}/patch-now.html", f"{base_url}/zero-days.html",
+            f"{base_url}/trending.html", f"{base_url}/new-this-week.html",
+            f"{base_url}/digest/{date_str}.html"]
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    for v in cve_pages:
+        if not cve_page_indexable(v):
+            continue
+        dt = _parse_pub_date(v.get("published"))
+        if dt and dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if v.get("pinned") or (dt and dt >= cutoff):
+            urls.append(f"{base_url}/cve/{v['id']}.html")
+    with open("indexnow-urls.txt", "w", encoding="utf-8") as f:
+        f.write("\n".join(dict.fromkeys(urls)) + "\n")
+    log(f"  Written: indexnow-urls.txt ({len(urls)} URLs)")
 
 
 def write_robots(base_url=BASE_URL):
@@ -2321,6 +2401,7 @@ def write_robots(base_url=BASE_URL):
             f"Allow: /\n"
             f"Disallow: /historical/\n"
             f"Disallow: /vulns.json\n"
+            f"Disallow: /vulns-recent.json\n"
             f"Disallow: /vendor/*.xml\n"
             f"Sitemap: {base_url}/sitemap.xml\n"
         )
@@ -2343,16 +2424,22 @@ _HTML = """\
 <script>if(location.protocol!=="https:"&&location.hostname!=="localhost")location.replace("https:"+location.href.slice(location.protocol.length));</script>
 <script async src="https://www.googletagmanager.com/gtag/js?id=G-CYF84YFT20"></script>
 <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-CYF84YFT20');</script>
-<title>vulnfeed &mdash; __DATE__</title>
+<title>vulnfeed — Live CVE Feed: Exploited Vulnerabilities, CISA KEV &amp; Zero-Days</title>
+<link rel="canonical" href="https://vulnfeed.it/">
 <link rel="alternate" type="application/rss+xml" title="vulnfeed" href="/feed.xml">
-<meta name="description" content="vulnfeed — __COUNT__ security vulnerabilities aggregated from NVD, CISA KEV, Ubuntu, Debian, Red Hat, Kubernetes, Exploit-DB, OSS-Security, GitHub and OpenStack. Updated every 4 hours.">
-<meta property="og:title" content="vulnfeed — daily CVE digest">
-<meta property="og:description" content="__COUNT__ vulnerabilities aggregated from NVD, CISA KEV, Ubuntu, Debian, Red Hat, Kubernetes and more. Updated every 4 hours.">
+<meta name="description" content="Free live vulnerability feed: actively exploited CVEs, CISA KEV, zero-days and public PoC exploits from NVD, Microsoft, Red Hat, GitHub and 15+ sources, ranked by real-world risk. Updated every 4 hours.">
+<meta property="og:title" content="vulnfeed — the vulnerabilities you need to patch right now">
+<meta property="og:description" content="Live CVE feed: actively exploited vulns, CISA KEV, zero-days and PoC exploits from 15+ sources. Updated every 4 hours.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://vulnfeed.it/">
-<meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="vulnfeed — daily CVE digest">
-<meta name="twitter:description" content="__COUNT__ CVEs from NVD, CISA KEV, Ubuntu, Debian, Red Hat, Kubernetes, Exploit-DB, OSS-Security, GitHub and OpenStack. Updated every 4 hours.">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
+<meta name="twitter:title" content="vulnfeed — the vulnerabilities you need to patch right now">
+<meta name="twitter:description" content="Live CVE feed: actively exploited vulns, CISA KEV, zero-days and PoC exploits from 15+ sources. Updated every 4 hours.">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"vulnfeed","url":"https://vulnfeed.it","description":"Daily security vulnerability feed aggregating NVD, CISA KEV, Ubuntu, Debian, Red Hat, Kubernetes, Exploit-DB, OSS-Security, GitHub and OpenStack."}</script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
@@ -2739,6 +2826,27 @@ function dismissSubStrip(){
 <script>
 let D=[];
 const D_TODAY=D;
+let FULL=false,_fullLoading=false;   // D_TODAY starts with vulns-recent.json only
+function _fetchFull(tries){
+  // On a first visit the service worker can take control mid-download and the
+  // browser resets the connection, so retry a couple of times before giving up.
+  return fetch("vulns.json").then(r=>{if(!r.ok)throw new Error(r.status);return r.json();})
+    .catch(e=>{if(tries<=0)throw e;return new Promise(r=>setTimeout(r,1500)).then(()=>_fetchFull(tries-1));});
+}
+function ensureFull(){
+  if(FULL||_fullLoading)return;
+  _fullLoading=true;
+  _fetchFull(2).then(data=>{
+    D_TODAY.length=0;
+    data.forEach(v=>{
+      v._ts=_toTS(v.published);
+      if(_lastVisit>0&&v._ts>_lastVisit)v._unread=true;
+      D_TODAY.push(v);
+    });
+    FULL=true;
+    if(D===D_TODAY){updateSevBrk();applyFilters();}
+  }).catch(e=>{_fullLoading=false;console.error("vulnfeed: full data fetch failed",e);});
+}
 const DATES=__DATES_JSON__;
 const NEWS=__NEWS_JSON__;
 const HEALTH=__HEALTH__;
@@ -3068,6 +3176,8 @@ let visData=[],rendered=0;
 const BATCH=60;
 
 function applyFilters(){
+  // Wider range or a search needs the full dataset (recent file covers 24H/7D)
+  if(!FULL&&D===D_TODAY&&((aRange!=="24H"&&aRange!=="7D")||q))ensureFull();
   const now2=Date.now(),maxAge=RANGES[aRange];
   visData=D.filter(v=>{
     if(aNew&&!v._new)return false;
@@ -3277,12 +3387,16 @@ document.getElementById("shareBtn").addEventListener("click",function(){
   }).catch(()=>prompt("Copy this link:",location.href));
 });
 
-// Bootstrap: fetch vuln data then initialise
+// Bootstrap: fetch the slim recent file first (default 7D view), then initialise.
+// The full vulns.json is only fetched by ensureFull() when it is actually needed.
 (function(){
   const loadEl=document.getElementById("vf-loading");
-  fetch("vulns.json").then(function(r){
+  fetch("vulns-recent.json").then(function(r){
     if(!r.ok)throw new Error(r.status);
     return r.json();
+  }).catch(function(){
+    FULL=true;   // recent file missing — fall back to the full dataset
+    return fetch("vulns.json").then(function(r){if(!r.ok)throw new Error(r.status);return r.json();});
   }).then(function(data){
     data.forEach(function(v){D.push(v);});
     D.forEach(v=>{v._ts=_toTS(v.published)});
@@ -3486,10 +3600,30 @@ def fetch_news(days=3):
 # API outputs
 # ---------------------------------------------------------------------------
 
+RECENT_DAYS = 7   # homepage first load: vulns-recent.json covers the default 7D view
+
+
 def write_json_api(vulns):
     with open("vulns.json", "w", encoding="utf-8") as f:
         json.dump(vulns, f, ensure_ascii=False, separators=(",", ":"))
     log(f"  Written: vulns.json ({len(vulns)} entries)")
+
+    # Slim first-load file for the homepage; the full vulns.json is fetched only
+    # when the visitor widens the range or searches.
+    cutoff = datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS)
+    recent = []
+    for v in vulns:
+        dt = _parse_pub_date(v.get("published"))
+        if dt and dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if v.get("pinned") or (dt and dt >= cutoff):
+            r = dict(v)
+            if r.get("references"):
+                r["references"] = r["references"][:3]   # cards show at most 3
+            recent.append(r)
+    with open("vulns-recent.json", "w", encoding="utf-8") as f:
+        json.dump(recent, f, ensure_ascii=False, separators=(",", ":"))
+    log(f"  Written: vulns-recent.json ({len(recent)} entries, last {RECENT_DAYS}d + featured)")
 
 
 def _rfc822(pub):
@@ -3945,6 +4079,12 @@ def write_search_page(vulns, base_url=BASE_URL):
 <title>vulnfeed &mdash; Advanced Search</title>
 <meta name="description" content="Advanced CVE search — filter by severity, CVSS score, EPSS, source, date range and more.">
 <link rel="canonical" href="{base_url}/search.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>
 *,*::before,*::after{{box-sizing:border-box;margin:0;padding:0}}
 :root{{--bg:#f8fafc;--card:#fff;--border:#e2e8f0;--text:#1e293b;--muted:#64748b;--accent:#2563eb;--hdr:#0f172a;--htxt:#f1f5f9;--crit:#dc2626;--high:#ea580c;--med:#d97706;--low:#16a34a;--unk:#6b7280}}
@@ -4241,6 +4381,12 @@ def write_how_to_scan_page(base_url=BASE_URL):
 <title>How to scan for CVEs &mdash; vulnfeed</title>
 <meta name="description" content="Practical guide to scanning your infrastructure for known CVEs using Nuclei, Trivy, Grype, and OpenVAS.">
 <link rel="canonical" href="{base_url}/how-to-scan.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>
 *,*::before,*::after{{box-sizing:border-box;margin:0;padding:0}}
 :root{{--bg:#f8fafc;--card:#fff;--border:#e2e8f0;--text:#1e293b;--muted:#64748b;--accent:#2563eb;--hdr:#0f172a;--htxt:#f1f5f9}}
@@ -4854,6 +5000,12 @@ _CWE_HTML = """\
 <title>__CWE_ID__: __CWE_NAME__ CVEs &mdash; vulnfeed</title>
 <meta name="description" content="__COUNT__ CVEs matching __CWE_ID__ (__CWE_NAME__) aggregated from NVD, CISA KEV, Red Hat and more. Updated __DATE__.">
 <link rel="canonical" href="__BASE_URL__/cwe/__CWE_ID__.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{--bg:#f8fafc;--card:#fff;--border:#e2e8f0;--text:#1e293b;--muted:#64748b;--accent:#2563eb;--hdr:#0f172a;--htxt:#f1f5f9;--crit:#dc2626;--high:#ea580c;--med:#d97706;--low:#16a34a;--unk:#6b7280}
@@ -4983,6 +5135,12 @@ _WEEKLY_DIGEST_HTML = """\
 <title>Top Security Vulnerabilities __WEEK_ISO__ &mdash; __WEEK_LABEL__ | vulnfeed</title>
 <meta name="description" content="__TOTAL__ vulnerabilities tracked in __WEEK_LABEL__: __N_CRIT__ critical, __N_HIGH__ high, __N_EXPL__ actively exploited. Weekly CVE digest by vulnfeed.">
 <link rel="canonical" href="__BASE_URL__/digest/week-__WEEK_ISO__.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Top Security Vulnerabilities __WEEK_ISO__","description":"__TOTAL__ vulnerabilities tracked in __WEEK_LABEL__: __N_CRIT__ critical, __N_HIGH__ high severity.","url":"__BASE_URL__/digest/week-__WEEK_ISO__.html","publisher":{"@type":"Organization","name":"vulnfeed","url":"__BASE_URL__"}}</script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
@@ -5196,6 +5354,12 @@ _DIGEST_HTML = """\
 <title>Security Vulnerability Digest &mdash; __DATE__ | vulnfeed</title>
 <meta name="description" content="__TOTAL__ vulnerabilities tracked on __DATE__: __N_CRIT__ critical, __N_HIGH__ high severity. Daily CVE digest by vulnfeed.">
 <link rel="canonical" href="__BASE_URL__/digest/__DATE__.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{--bg:#f8fafc;--card:#fff;--border:#e2e8f0;--text:#1e293b;--muted:#64748b;--accent:#2563eb;--hdr:#0f172a;--htxt:#f1f5f9;--crit:#dc2626;--high:#ea580c;--med:#d97706;--low:#16a34a;--unk:#6b7280}
@@ -5477,6 +5641,12 @@ def write_trending_page(vulns, date_str, base_url=BASE_URL):
 <title>Trending Vulnerabilities | vulnfeed</title>
 <meta name="description" content="CVEs with rising exploitation probability. Updated every 4 hours.">
 <link rel="canonical" href="{base_url}/trending.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>
 *,*::before,*::after{{box-sizing:border-box;margin:0;padding:0}}
 :root{{--bg:#f8fafc;--card:#fff;--border:#e2e8f0;--text:#1e293b;--muted:#64748b;--accent:#2563eb;--hdr:#0f172a;--htxt:#f1f5f9;--crit:#dc2626;--high:#ea580c;--med:#d97706;--low:#16a34a;--unk:#6b7280}}
@@ -5663,6 +5833,12 @@ def _page_head(title, desc, canonical, date_str, extra_css=""):
 <title>{title}</title>
 <meta name="description" content="{desc}">
 <link rel="canonical" href="{canonical}">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>{_PAGE_CSS}{extra_css}</style>
 </head>"""
 
@@ -6024,6 +6200,12 @@ for v in sorted(urgent, key=lambda x: -(x.get("score") or 0)):
 <title>Grafana, Prometheus &amp; Slack Integration — vulnfeed CVE API | vulnfeed</title>
 <meta name="description" content="Integrate vulnfeed's CVE JSON API with Grafana (Infinity plugin), Prometheus node_exporter textfile, and Slack webhooks. Copy-paste scripts for security monitoring dashboards.">
 <link rel="canonical" href="{base_url}/grafana.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>
 {_PAGE_CSS}
 pre{{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:1.1rem 1.25rem;font-size:.75rem;line-height:1.65;overflow-x:auto;margin:.75rem 0;border:1px solid #1e293b;font-family:ui-monospace,"Cascadia Code","Fira Code",monospace}}
@@ -6494,6 +6676,12 @@ return urgent.map(v => ({{
 <title>AI Agent Integration — vulnfeed CVE API for Claude, GPT, LangChain | vulnfeed</title>
 <meta name="description" content="Use vulnfeed's CVE JSON API with AI agents: Claude Projects, custom GPTs, LangChain tools, n8n workflows. Copy-paste prompts and code for security-aware AI assistants.">
 <link rel="canonical" href="{base_url}/agents.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>
 {_PAGE_CSS}
 pre{{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:1.1rem 1.25rem;font-size:.75rem;line-height:1.65;overflow-x:auto;margin:.75rem 0;border:1px solid #1e293b;font-family:ui-monospace,"Cascadia Code","Fira Code",monospace}}
@@ -7025,6 +7213,12 @@ return critical.map(v => ({
 <title>n8n Security Automation with vulnfeed CVE API — Slack, Jira, PagerDuty | vulnfeed</title>
 <meta name="description" content="Step-by-step n8n workflows for CVE security automation: Slack KEV alerts, weekly email digest, Jira ticket creation, PagerDuty paging. Import-ready workflow JSON for vulnfeed.">
 <link rel="canonical" href="{base_url}/n8n.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>
 {_PAGE_CSS}
 pre{{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:1.1rem 1.25rem;font-size:.73rem;line-height:1.65;overflow-x:auto;margin:.75rem 0;border:1px solid #1e293b;font-family:ui-monospace,"Cascadia Code","Fira Code",monospace;position:relative}}
@@ -7783,6 +7977,12 @@ def write_monthly_archive_pages(hist_dates, date_str, base_url=BASE_URL):
 <title>Security Vulnerabilities {month_label} | vulnfeed</title>
 <meta name="description" content="{len(unique)} vulnerabilities tracked in {month_label}: {sev_counts.get('CRITICAL',0)} critical, {sev_counts.get('HIGH',0)} high severity. Monthly CVE digest by vulnfeed.">
 <link rel="canonical" href="{base_url}/archive/{ym}.html">
+<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:site_name" content="vulnfeed">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://vulnfeed.it/og.png">
 <style>
 *,*::before,*::after{{box-sizing:border-box;margin:0;padding:0}}
 :root{{--bg:#f8fafc;--card:#fff;--border:#e2e8f0;--text:#1e293b;--muted:#64748b;--accent:#2563eb;--hdr:#0f172a;--htxt:#f1f5f9;--crit:#dc2626;--high:#ea580c;--med:#d97706;--low:#16a34a;--unk:#6b7280}}
@@ -8275,6 +8475,7 @@ def main():
                   cwe_pages=cwe_pages, digest_dates=digest_dates,
                   weekly_digest_weeks=weekly_weeks,
                   monthly_archive_months=monthly_months)
+    write_indexnow_urls(cve_pages, date_str)
 
     # --- Static HTML for SEO pre-render ---
     critical_ids = {v["id"] for v in cve_pages}

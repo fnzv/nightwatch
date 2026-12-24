@@ -3067,9 +3067,19 @@ datePicker.addEventListener("change",async()=>{
   }
   histBanner.style.display="block";histBanner.textContent="Loading "+val+"…";
   try{
-    const resp=await fetch("historical/"+val+".json");
-    if(!resp.ok)throw new Error("HTTP "+resp.status);
-    const data=await resp.json();
+    let resp=await fetch("historical/"+val+".json.gz");
+    let data;
+    if(resp.ok&&typeof DecompressionStream!=="undefined"){
+      // Check gzip magic bytes: the server may already have decoded it (Content-Encoding)
+      const buf=new Uint8Array(await resp.arrayBuffer());
+      const isGz=buf[0]===0x1f&&buf[1]===0x8b;
+      const blob=new Blob([buf]);
+      data=await new Response(isGz?blob.stream().pipeThrough(new DecompressionStream("gzip")):blob).json();
+    }else{
+      resp=await fetch("historical/"+val+".json");
+      if(!resp.ok)throw new Error("HTTP "+resp.status);
+      data=await resp.json();
+    }
     data.forEach(v=>{v._ts=_toTS(v.published);});
     D=data;
     histBanner.textContent="Snapshot: "+val+" — "+data.length.toLocaleString()+" entries";
@@ -3412,11 +3422,7 @@ def write_rss(vulns, base_url=BASE_URL):
 def build_historical_index():
     if not os.path.isdir(HISTORICAL_DIR):
         return []
-    dates = sorted(
-        [f[:-5] for f in os.listdir(HISTORICAL_DIR)
-         if re.match(r"^\d{4}-\d{2}-\d{2}\.json$", f)],
-        reverse=True,
-    )
+    dates = snapshot_dates()[::-1]
     with open(os.path.join(HISTORICAL_DIR, "index.json"), "w", encoding="utf-8") as f:
         json.dump({"dates": dates}, f)
     log(f"  Written: historical/index.json ({len(dates)} dates)")
@@ -3595,12 +3601,47 @@ def fetch_epss():
 # Historical persistence
 # ---------------------------------------------------------------------------
 
+_SNAPSHOT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json(\.gz)?$")
+
+
+def snapshot_path(date_str):
+    """Path of the snapshot for date_str (.json.gz preferred, legacy .json fallback), or None."""
+    for ext in (".json.gz", ".json"):
+        path = os.path.join(HISTORICAL_DIR, f"{date_str}{ext}")
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def read_snapshot(date_str):
+    """Load one daily snapshot; returns None if missing. Raises on corrupt data."""
+    path = snapshot_path(date_str)
+    if not path:
+        return None
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def snapshot_dates():
+    """All dates that have a snapshot, ascending."""
+    if not os.path.isdir(HISTORICAL_DIR):
+        return []
+    return sorted({m.group(1) for f in os.listdir(HISTORICAL_DIR)
+                   if (m := _SNAPSHOT_RE.match(f))})
+
+
 def save_historical(vulns, date_str):
     os.makedirs(HISTORICAL_DIR, exist_ok=True)
-    path = os.path.join(HISTORICAL_DIR, f"{date_str}.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(vulns, f, ensure_ascii=False, separators=(",", ":"))
-    log(f"  Saved {len(vulns)} entries → {path}")
+    path = os.path.join(HISTORICAL_DIR, f"{date_str}.json.gz")
+    data = json.dumps(vulns, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # mtime=0 keeps output byte-identical for identical data (no spurious git diffs)
+    with open(path, "wb") as f:
+        f.write(gzip.compress(data, compresslevel=9, mtime=0))
+    legacy = os.path.join(HISTORICAL_DIR, f"{date_str}.json")
+    if os.path.exists(legacy):
+        os.remove(legacy)
+    log(f"  Saved {len(vulns)} entries → {path} ({os.path.getsize(path) / 1e6:.1f} MB)")
 
 
 def load_historical(days=30):
@@ -3611,12 +3652,11 @@ def load_historical(days=30):
     results = []
     for i in range(1, days + 1):
         date_str = (now - timedelta(days=i)).strftime("%Y-%m-%d")
-        path = os.path.join(HISTORICAL_DIR, f"{date_str}.json")
-        if not os.path.exists(path):
+        path = snapshot_path(date_str)
+        if not path:
             continue
         try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
+            data = read_snapshot(date_str)
             # Ensure all published dates carry UTC Z so browser Date() parses correctly
             for v in data:
                 p = v.get("published") or ""
@@ -4279,19 +4319,16 @@ def _build_heatmap_html():
     SEV_COLOR = {"CRITICAL": "#dc2626", "HIGH": "#ea580c", "MEDIUM": "#d97706", "LOW": "#16a34a", "UNKNOWN": "#94a3b8"}
     if not os.path.isdir("historical"):
         return "<p style='color:#64748b;font-size:.8rem'>No historical data yet.</p>"
-    date_files = sorted(
-        f[:-5] for f in os.listdir("historical")
-        if f.endswith(".json") and f != "index.json"
-    )
+    date_files = snapshot_dates()
     if not date_files:
         return "<p style='color:#64748b;font-size:.8rem'>No historical data yet.</p>"
     squares = []
     for ds in date_files:
-        path = os.path.join("historical", f"{ds}.json")
         try:
-            with open(path, encoding="utf-8") as f:
-                day_vulns = json.load(f)
+            day_vulns = read_snapshot(ds)
         except Exception:
+            continue
+        if day_vulns is None:
             continue
         if not day_vulns:
             color = "#e2e8f0"
@@ -4984,12 +5021,8 @@ def write_weekly_digest_pages(hist_dates, date_str, base_url=BASE_URL):
         for d in week_dates:
             if d == date_str:
                 continue  # fresh data already in today's snapshot path
-            hist_path = os.path.join(HISTORICAL_DIR, f"{d}.json")
-            if not os.path.exists(hist_path):
-                continue
             try:
-                with open(hist_path, encoding="utf-8") as hf:
-                    week_vulns.extend(json.load(hf))
+                week_vulns.extend(read_snapshot(d) or [])
             except Exception:
                 pass
 
@@ -5202,12 +5235,10 @@ def write_digest_pages(fresh, date_str, hist_dates, base_url=BASE_URL):
         digest_path = os.path.join("digest", f"{hist_date}.html")
         if os.path.exists(digest_path):
             continue
-        hist_path = os.path.join(HISTORICAL_DIR, f"{hist_date}.json")
-        if not os.path.exists(hist_path):
+        if not snapshot_path(hist_date):
             continue
         try:
-            with open(hist_path, encoding="utf-8") as hf:
-                hist_vulns = json.load(hf)
+            hist_vulns = read_snapshot(hist_date)
             _write_single_digest(hist_vulns, hist_date, all_dates, base_url)
         except Exception as ex:
             log(f"  Digest backfill error ({hist_date}): {ex}")
@@ -7553,12 +7584,8 @@ def write_monthly_archive_pages(hist_dates, date_str, base_url=BASE_URL):
         for d in dates:
             if d == date_str:
                 continue
-            p = os.path.join(HISTORICAL_DIR, f"{d}.json")
-            if not os.path.exists(p):
-                continue
             try:
-                with open(p, encoding="utf-8") as f:
-                    vulns_month.extend(json.load(f))
+                vulns_month.extend(read_snapshot(d) or [])
             except Exception:
                 pass
         if not vulns_month:
@@ -7883,11 +7910,9 @@ def main():
         # so the 24h view doesn't go empty during outages.
         log("  NVD returned 0 — falling back to yesterday's NVD entries...")
         yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
-        yday_path = os.path.join(HISTORICAL_DIR, f"{yesterday}.json")
-        if os.path.exists(yday_path):
+        if snapshot_path(yesterday):
             try:
-                with open(yday_path, encoding="utf-8") as f:
-                    yday_data = json.load(f)
+                yday_data = read_snapshot(yesterday)
                 cutoff = datetime.now(timezone.utc) - timedelta(hours=48)
                 for v in yday_data:
                     if v.get("source") != "NVD":
@@ -7963,13 +7988,11 @@ def main():
 
     # --- Diff vs yesterday + EPSS trending ---
     yesterday_str = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
-    yesterday_path = os.path.join(HISTORICAL_DIR, f"{yesterday_str}.json")
     yesterday_ids = set()
     yesterday_epss = {}   # {cve_id: epss_score} from yesterday's snapshot
-    if os.path.exists(yesterday_path):
+    if snapshot_path(yesterday_str):
         try:
-            with open(yesterday_path, encoding="utf-8") as f:
-                yday = json.load(f)
+            yday = read_snapshot(yesterday_str)
             yesterday_ids = {v["id"] for v in yday}
             yesterday_epss = {v["id"]: v["epss"] for v in yday if v.get("epss") is not None}
             log(f"Yesterday snapshot: {len(yesterday_ids)} IDs, {len(yesterday_epss)} EPSS")

@@ -1,2 +1,3 @@
 # CI continuously rewrites these; always keep the remote version during rebase/merge
 historical/*.json merge=ours
+historical/*.json.gz binary merge=ours

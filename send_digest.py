@@ -9,6 +9,7 @@ Usage:
     BUTTONDOWN_API_KEY=<key> python3 send_digest.py --dry-run    # print HTML, don't send
     BUTTONDOWN_API_KEY=<key> python3 send_digest.py --vendors --dry-run
 """
+import gzip
 import json
 import os
 import sys
@@ -128,12 +129,14 @@ def load_week():
     dates = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)]
     seen, vulns, latest_date = set(), [], None
     for d in dates:
-        path = os.path.join(HISTORICAL_DIR, f"{d}.json")
+        gz = os.path.join(HISTORICAL_DIR, f"{d}.json.gz")
+        path = gz if os.path.exists(gz) else os.path.join(HISTORICAL_DIR, f"{d}.json")
         if not os.path.exists(path):
             continue
         if latest_date is None:
             latest_date = d
-        with open(path, encoding="utf-8") as f:
+        opener = gzip.open if path.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8") as f:
             for v in json.load(f):
                 if v["id"] not in seen:
                     seen.add(v["id"])

@@ -965,6 +965,11 @@ def fetch_arista():
 # Source: Microsoft Security Response Center (MSRC) — Patch Tuesday
 # ---------------------------------------------------------------------------
 
+# Azure Linux / CBL-Mariner package rebuilds: thousands of (often old) upstream
+# CVEs per month that MSRC re-lists. They drowned out Patch Tuesday, so skip them.
+_MSRC_DISTRO_RE = re.compile(r"azure linux|cbl[- ]?mariner|\bazl\d|\bcbl\d", re.I)
+
+
 def fetch_msrc():
     log("Fetching Microsoft MSRC (Patch Tuesday)...")
 
@@ -1012,6 +1017,7 @@ def fetch_msrc():
                     products[pid] = (el.text or "").strip()
 
         month_count = 0
+        skipped_distro = 0
         for vuln in root.iter():
             if not (vuln.tag.endswith("}Vulnerability") or vuln.tag == "Vulnerability"):
                 continue
@@ -1065,18 +1071,27 @@ def fetch_msrc():
                 elif score >= 4.0: sev = "MEDIUM"
                 else:              sev = "LOW"
 
-            # Affected products
+            # Affected products (Azure Linux / CBL-Mariner package rebuilds excluded)
             affected = []
+            distro_only = False
             for ps in vuln.iter():
                 if not (ps.tag.endswith("}ProductStatuses") or ps.tag == "ProductStatuses"):
                     continue
                 for pid_el in ps.iter():
                     if pid_el.tag.endswith("}ProductID") or pid_el.tag == "ProductID":
                         name = products.get(pid_el.text or "", "")
-                        if name and name not in affected:
+                        if not name:
+                            continue
+                        if _MSRC_DISTRO_RE.search(name):
+                            distro_only = True
+                            continue
+                        if name not in affected:
                             affected.append(name)
                         if len(affected) >= 8:
                             break
+            if distro_only and not affected:
+                skipped_distro += 1
+                continue
 
             url = f"https://msrc.microsoft.com/update-guide/vulnerability/{cve_id}"
             entry = {
@@ -1096,7 +1111,7 @@ def fetch_msrc():
             results.append(entry)
             month_count += 1
 
-        log(f"  MSRC {update_id}: {month_count} CVEs")
+        log(f"  MSRC {update_id}: {month_count} CVEs ({skipped_distro} Azure Linux/Mariner-only skipped)")
         time.sleep(1)
 
     log(f"  MSRC total: {len(results)} CVEs")
@@ -1568,6 +1583,57 @@ def load_pinned(path="pinned.json"):
         return []
 
 
+# Extra CWE names (beyond CWE_PAGES) for generated titles
+_CWE_TITLE_EXTRA = {
+    "CWE-77": "Command Injection", "CWE-287": "Authentication Bypass",
+    "CWE-288": "Authentication Bypass", "CWE-862": "Missing Authorization",
+    "CWE-863": "Incorrect Authorization", "CWE-284": "Improper Access Control",
+    "CWE-200": "Information Disclosure", "CWE-400": "Denial of Service",
+    "CWE-770": "Denial of Service", "CWE-122": "Heap Buffer Overflow",
+    "CWE-121": "Stack Buffer Overflow", "CWE-120": "Buffer Overflow",
+    "CWE-639": "Authorization Bypass (IDOR)", "CWE-601": "Open Redirect",
+    "CWE-1321": "Prototype Pollution", "CWE-362": "Race Condition",
+    "CWE-470": "Unsafe Reflection", "CWE-732": "Incorrect Permissions",
+    "CWE-276": "Incorrect Default Permissions", "CWE-427": "DLL/Search Path Hijacking",
+    "CWE-74": "Injection", "CWE-917": "Expression Language Injection",
+    "CWE-184": "Incomplete Denylist Bypass", "CWE-73": "File Path Manipulation",
+}
+
+
+def _pretty_product(vp):
+    """'acronis/acronis_backup' -> 'Acronis Backup', 'mitel/micollab' -> 'Mitel Micollab'."""
+    vendor, _, product = vp.partition("/")
+    words = product.replace("_", " ").split() if product else []
+    if not words or words[0].lower() != vendor.lower():
+        words = vendor.replace("_", " ").split() + words
+    return " ".join(w if any(c.isupper() for c in w) else w.capitalize() for w in words)
+
+
+def improve_titles(vulns):
+    """Give NVD-style entries (title = start of description) a readable title.
+
+    Only when NVD has CPE product data ('affected') and a known CWE; most brand-new
+    CVEs have neither yet and keep their original text.
+
+    'A command injection vulnerability in the AWV component of Mitel…'
+      -> 'Mitel Micollab: OS Command Injection'
+    The description is left untouched, so no information is lost.
+    """
+    cwe_names = {c: name for c, name, _ in CWE_PAGES}
+    cwe_names.update(_CWE_TITLE_EXTRA)
+    n = 0
+    for v in vulns:
+        title, desc = v.get("title") or "", v.get("description") or ""
+        if v.get("aka") or not v.get("affected") or not desc.startswith(title):
+            continue
+        weakness = next((cwe_names[c] for c in v.get("cwes") or [] if c in cwe_names), None)
+        if not weakness:
+            continue   # no reliable short label; keep NVD's text rather than guess
+        v["title"] = f"{_pretty_product(v['affected'][0])}: {weakness}"
+        n += 1
+    log(f"  Readable titles generated: {n}")
+
+
 def _hotness(v):
     """Rank how 'hot' a vulnerability is: exploitation first, then PoC, EPSS, CVSS."""
     s = 0.0
@@ -1582,6 +1648,12 @@ def _hotness(v):
     if v.get("severity") == "CRITICAL":
         s += 5
     return s
+
+
+def _featured_vendor(v):
+    if v.get("source") == "Microsoft":
+        return "microsoft"   # MSRC 'affected' lists products (Windows, IIS…), not a vendor
+    return _vendor_key(v)
 
 
 def select_featured(vulns, n=FEATURED_COUNT, days=FEATURED_DAYS):
@@ -1607,12 +1679,12 @@ def select_featured(vulns, n=FEATURED_COUNT, days=FEATURED_DAYS):
     manual = sorted((v for v in vulns if v.get("pinned") and recent(v)),
                     key=lambda v: v.get("published") or "", reverse=True)
     chosen = manual[:n]
-    vendors = {_vendor_key(v) for v in chosen} - {None}
+    vendors = {_featured_vendor(v) for v in chosen} - {None}
     for v in sorted((v for v in vulns if not v.get("pinned") and recent(v) and eligible(v)),
                     key=_hotness, reverse=True):
         if len(chosen) >= n:
             break
-        vk = _vendor_key(v)
+        vk = _featured_vendor(v)
         if vk and vk in vendors:
             continue
         chosen.append(v)
@@ -3724,6 +3796,10 @@ def load_historical(days=30):
             continue
         try:
             data = read_snapshot(date_str)
+            # Older snapshots predate the MSRC Azure Linux/Mariner filter
+            data = [v for v in data if not (
+                v.get("source") == "Microsoft" and v.get("affected")
+                and all(_MSRC_DISTRO_RE.search(p) for p in v["affected"]))]
             # Ensure all published dates carry UTC Z so browser Date() parses correctly
             for v in data:
                 p = v.get("published") or ""
@@ -8044,6 +8120,7 @@ def main():
 
     vulns = merge(fresh + historical)
     log(f"After dedup/merge: {len(vulns)}")
+    improve_titles(vulns)
 
     # Fill EPSS on any historical entries that lacked it (older snapshots)
     for v in vulns:

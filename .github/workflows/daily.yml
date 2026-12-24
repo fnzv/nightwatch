@@ -38,14 +38,20 @@ jobs:
         run: python3 build.py
 
       - name: Commit historical snapshot
-        continue-on-error: true  # don't block deploy if push is rejected
+        id: snapshot
+        continue-on-error: true  # don't block deploy; the last step fails the run instead
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add historical/
-          git diff --staged --quiet || git commit -m "data: $(date -u +%Y-%m-%d) snapshot"
-          git pull --rebase origin main
-          git push
+          git diff --staged --quiet && exit 0
+          git commit -m "data: $(date -u +%Y-%m-%d) snapshot"
+          # --autostash: build output may touch tracked files; never let that block the rebase
+          for i in 1 2 3; do
+            git pull --rebase --autostash origin main && git push && exit 0
+            echo "push attempt $i failed, retrying..."; sleep $((i * 10))
+          done
+          exit 1
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
@@ -58,3 +64,9 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Fail run if snapshot was not saved
+        if: steps.snapshot.outcome == 'failure'
+        run: |
+          echo "::error::Historical snapshot commit/push failed — see 'Commit historical snapshot' step"
+          exit 1

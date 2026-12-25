@@ -523,6 +523,9 @@ def fetch_debian(days=7):
 # Source: CISA Known Exploited Vulnerabilities
 # ---------------------------------------------------------------------------
 
+KEV_CATALOG = {}  # CVE -> {"added", "due", "ransomware", "action"} for the whole catalog
+
+
 def fetch_cisa():
     log("Fetching CISA Known Exploited Vulnerabilities...")
     raw = http_get(
@@ -541,6 +544,13 @@ def fetch_cisa():
     results = []
 
     for v in data.get("vulnerabilities", []):
+        if v.get("cveID"):
+            KEV_CATALOG[v["cveID"]] = {
+                "added": v.get("dateAdded", ""),
+                "due": v.get("dueDate", ""),
+                "ransomware": (v.get("knownRansomwareCampaignUse") or "").lower() == "known",
+                "action": v.get("requiredAction", ""),
+            }
         try:
             added = datetime.strptime(v.get("dateAdded", ""), "%Y-%m-%d").date()
         except ValueError:
@@ -1810,6 +1820,9 @@ def fetch_patch_status(cve_ids):
     return result
 
 
+POC_INFO = {}
+
+
 def fetch_poc_status(cve_ids):
     """Check nomi-sec/PoC-in-GitHub for public PoC availability.
     Queries raw.githubusercontent.com (no auth needed, CDN-backed).
@@ -1820,6 +1833,8 @@ def fetch_poc_status(cve_ids):
     log(f"  PoC check: querying {len(ids)} CVEs via nomi-sec/PoC-in-GitHub...")
     has_poc = set()
     ua = {"User-Agent": "tldr-security-aggregator/1.0"}
+    # POC_INFO[cve] = {"dates": sorted repo creation dates, "n": repo count,
+    #                  "top": most-starred repo}
     for cid in ids:
         m = re.match(r"CVE-(\d{4})-", cid)
         if not m:
@@ -1831,10 +1846,199 @@ def fetch_poc_status(cve_ids):
             with urlopen(req, timeout=10) as r:
                 if r.status == 200:
                     has_poc.add(cid)
+                    try:
+                        repos = [x for x in json.loads(r.read()) if isinstance(x, dict)]
+                        dates = sorted(x["created_at"][:10] for x in repos if x.get("created_at"))
+                        top = max(repos, key=lambda x: x.get("stargazers_count") or 0, default={})
+                        POC_INFO[cid] = {"dates": dates, "n": len(repos),
+                                         "top": top.get("full_name", "")}
+                    except Exception:
+                        pass
         except Exception:
             pass  # 404 or network error = no PoC, silently skip
     log(f"  PoC check: {len(has_poc)}/{len(ids)} have public PoCs")
     return has_poc
+
+
+# ---------------------------------------------------------------------------
+# CVE timelines: EPSS and CVSS history kept in historical/timeline.json.gz.
+# Updated once per EPSS release (daily), so the file changes about once a day.
+# KEV and PoC dates come straight from CISA / PoC-in-GitHub on every build.
+# ---------------------------------------------------------------------------
+
+TIMELINE_PATH = os.path.join(HISTORICAL_DIR, "timeline.json.gz")
+TIMELINE_MIN_EPSS = 0.001      # only track EPSS series for CVEs that reach 0.1%
+TIMELINE_MAX_POINTS = 180
+
+
+def _tl_add_point(entry, day, epss, score):
+    if epss is not None and (epss >= TIMELINE_MIN_EPSS or "e" in entry):
+        val = round(epss * 10000)              # basis points keep the file small
+        if "e0" not in entry:
+            entry["e0"], entry["e"] = day, [val]
+        else:
+            idx = (datetime.strptime(day, "%Y-%m-%d") - datetime.strptime(entry["e0"], "%Y-%m-%d")).days
+            if idx >= len(entry["e"]):
+                entry["e"] += [None] * (idx - len(entry["e"])) + [val]
+            elif idx >= 0:
+                entry["e"][idx] = val
+        drop = len(entry["e"]) - TIMELINE_MAX_POINTS
+        if drop > 0:
+            entry["e"] = entry["e"][drop:]
+            entry["e0"] = (datetime.strptime(entry["e0"], "%Y-%m-%d") + timedelta(days=drop)).strftime("%Y-%m-%d")
+    if score is not None:
+        hist = entry.setdefault("s", [])
+        if not hist or hist[-1][1] != score:
+            hist.append([day, score])
+
+
+def update_timeline(vulns, date_str):
+    """Load, update and save the timeline state. Returns {cve: entry}."""
+    state = None
+    if os.path.exists(TIMELINE_PATH):
+        try:
+            with gzip.open(TIMELINE_PATH, "rt", encoding="utf-8") as f:
+                state = json.load(f)
+        except Exception as ex:
+            log(f"  Timeline load error ({ex}); rebuilding from snapshots")
+    if state is None:
+        state = {"epss_date": "", "cves": {}}
+        recent = (datetime.strptime(date_str, "%Y-%m-%d") - timedelta(days=30)).strftime("%Y-%m-%d")
+        for d in [d for d in snapshot_dates() if d >= recent]:   # bootstrap from snapshots
+            try:
+                # one value per CVE per day, highest wins (same rule as merge())
+                day = {}
+                for v in read_snapshot(d):
+                    if v.get("id", "").startswith("CVE-"):
+                        ep, sc = day.get(v["id"], (None, None))
+                        if v.get("epss") is not None:
+                            ep = max(ep or 0, v["epss"])
+                        if v.get("score") is not None:
+                            sc = max(sc or 0, v["score"])
+                        day[v["id"]] = (ep, sc)
+                for cid, (ep, sc) in day.items():
+                    _tl_add_point(state["cves"].setdefault(cid, {}), d, ep, sc)
+                state["epss_date"] = d
+            except Exception:
+                continue
+        log(f"  Timeline bootstrapped from snapshots: {len(state['cves'])} CVEs")
+
+    edate = EPSS_META.get("date") or date_str
+    if edate > state.get("epss_date", ""):
+        for v in vulns:
+            if v["id"].startswith("CVE-"):
+                e = state["cves"].setdefault(v["id"], {})
+                _tl_add_point(e, edate, v.get("epss"), v.get("score"))
+        state["epss_date"] = edate
+
+    live = {v["id"] for v in vulns}
+    state["cves"] = {k: e for k, e in state["cves"].items() if k in live and e}
+    data = json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
+    blob = gzip.compress(data, compresslevel=9, mtime=0)
+    old = open(TIMELINE_PATH, "rb").read() if os.path.exists(TIMELINE_PATH) else b""
+    if blob != old:
+        os.makedirs(HISTORICAL_DIR, exist_ok=True)
+        with open(TIMELINE_PATH, "wb") as f:
+            f.write(blob)
+    log(f"  Timeline: {len(state['cves'])} CVEs tracked, EPSS as of {state['epss_date']}"
+        f"{'' if blob != old else ' (unchanged)'} — {len(blob) // 1024} KB")
+    return state["cves"]
+
+
+def _fmt_day(d):
+    try:
+        return datetime.strptime(d[:10], "%Y-%m-%d").strftime("%b %-d, %Y")
+    except Exception:
+        return d
+
+
+def _epss_sparkline(entry):
+    """(svg, first_val, last_val, n_days) for the stored EPSS series, or None."""
+    if not entry or not entry.get("e"):
+        return None
+    pts = [(i, x / 10000) for i, x in enumerate(entry["e"]) if x is not None]
+    if len(pts) < 2:
+        return None
+    W, H, P = 320, 56, 4
+    span = max(pts[-1][0], 1)
+    top = max(max(v for _, v in pts), 0.01)
+    coords = [(P + i / span * (W - 2 * P), H - P - v / top * (H - 2 * P)) for i, v in pts]
+    line = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
+    area = f"{coords[0][0]:.1f},{H - P} {line} {coords[-1][0]:.1f},{H - P}"
+    lx, ly = coords[-1]
+    svg = (f'<svg class="ctl-spark" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
+           f'aria-label="EPSS history"><polygon points="{area}" fill="#dbeafe"/>'
+           f'<polyline points="{line}" fill="none" stroke="#2563eb" stroke-width="2"/>'
+           f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="3.5" fill="#2563eb"/></svg>')
+    return svg, pts[0][1], pts[-1][1], pts[-1][0] + 1
+
+
+def _cve_timeline(v, entry, today):
+    """(html, last_change_date) for the CVE page timeline section."""
+    cid = v["id"]
+    events = []   # (date, css class, html)
+    pub = _pub_ymd(v.get("published") or "")
+    if pub:
+        src = v.get("source") or ""
+        events.append((pub, "", f"Published{(' via <b>' + _xe(src) + '</b>') if src else ''}"))
+    for day, frm, to in [(entry["s"][i][0], entry["s"][i - 1][1], entry["s"][i][1])
+                         for i in range(1, len(entry.get("s") or []))] if entry else []:
+        word = "raised" if to > frm else "lowered"
+        events.append((day, "", f"CVSS score {word} from <b>{frm:.1f}</b> to <b>{to:.1f}</b>"))
+    poc = POC_INFO.get(cid)
+    if poc and poc.get("dates"):
+        # Repos created before disclosure are usually renamed or unrelated projects,
+        # so the first repo on/after publication (minus a day) counts as "first PoC".
+        floor = ((datetime.strptime(pub, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+                 if pub else "")
+        after = [d for d in poc["dates"] if d >= floor]
+        more = f" — {poc['n']} public repositories so far" if poc.get("n", 0) > 1 else ""
+        link = (f' (<a href="https://github.com/{_xe(poc["top"])}" rel="nofollow noopener">'
+                f'{"most starred" if poc.get("n", 0) > 1 else "view on GitHub"}</a>)'
+                if poc.get("top") else "")
+        if after:
+            events.append((after[0], "ctl-poc", f"First public exploit code published on GitHub{more}{link}"))
+        elif pub:
+            events.append((pub, "ctl-poc", f"Public exploit code already on GitHub at disclosure{more}{link}"))
+    kev = KEV_CATALOG.get(cid)
+    if kev and kev.get("added"):
+        events.append((kev["added"], "ctl-kev",
+                       "Added to CISA's Known Exploited Vulnerabilities catalog — "
+                       "<b>exploited in the wild</b>"
+                       + (" and <b>used in ransomware campaigns</b>" if kev.get("ransomware") else "")))
+        if kev.get("due"):
+            events.append((kev["due"], "ctl-due",
+                           "Patch deadline for US federal agencies (CISA)"
+                           + (" — upcoming" if kev["due"] > today else "")))
+    spark = _epss_sparkline(entry)
+    if spark and entry:
+        vals = [(i, x) for i, x in enumerate(entry["e"]) if x is not None]
+        jump = max(((vals[k][1] - vals[k - 1][1], vals[k]) for k in range(1, len(vals))),
+                   default=(0, None))
+        if jump[0] >= 500:   # +5 percentage points in one step
+            day = (datetime.strptime(entry["e0"], "%Y-%m-%d") + timedelta(days=jump[1][0])).strftime("%Y-%m-%d")
+            events.append((day, "ctl-epss",
+                           f"EPSS jumped to <b>{jump[1][1] / 100:.1f}%</b> (+{jump[0] / 100:.1f} points)"))
+
+    if len(events) <= 1 and not spark:
+        return "", pub
+    events.sort(key=lambda e: e[0])
+    items = "".join(
+        f'<li class="{cls}{" ctl-future" if d > today else ""}"><time datetime="{_xe(d)}">{_fmt_day(d)}</time>'
+        f'<span>{txt}</span></li>' for d, cls, txt in events)
+    spark_html = ""
+    if spark:
+        svg, first, last, days = spark
+        if round(first, 3) == round(last, 3):
+            change = f"stayed at <b>{last:.1%}</b>"
+        else:
+            change = f"{'rose' if last > first else 'fell'} from <b>{first:.1%}</b> to <b>{last:.1%}</b>"
+        spark_html = (f'<div class="ctl-epss-box">{svg}<p>EPSS (probability of exploitation in the next 30 days) '
+                      f'{change} over the last {days} days.</p></div>')
+    # Only real events count as a modification (not routine daily EPSS updates)
+    modified = max((d for d, c, _ in events if d <= today and c != "ctl-due"), default=pub)
+    return (f'<section class="timeline"><h2>Timeline</h2><ol class="ctl">{items}</ol>{spark_html}</section>',
+            modified)
 
 
 # ---------------------------------------------------------------------------
@@ -1880,6 +2084,17 @@ nav{background:#0f172a;padding:.75rem 2rem;display:flex;align-items:center;gap:1
 .nav-logo em{color:#60a5fa;font-style:normal}
 .nav-back{font-size:.8rem;color:#94a3b8}
 .crumbs{font-size:.75rem;color:#64748b;margin-bottom:.9rem}
+.timeline{margin:1.6rem 0}
+.ctl{list-style:none;border-left:2px solid #e2e8f0;margin:.6rem 0 0 .4rem;padding:0}
+.ctl li{position:relative;padding:0 0 .8rem 1.1rem;font-size:.85rem}
+.ctl li::before{content:"";position:absolute;left:-7px;top:.35rem;width:12px;height:12px;border-radius:50%;background:#94a3b8;border:2px solid #fff}
+.ctl li.ctl-kev::before{background:#7c3aed}.ctl li.ctl-poc::before{background:#dc2626}
+.ctl li.ctl-due::before{background:#f59e0b}.ctl li.ctl-epss::before{background:#2563eb}
+.ctl li.ctl-future{opacity:.75}.ctl li.ctl-future::before{background:#fff;border-color:#f59e0b}
+.ctl time{display:block;font-size:.72rem;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.04em}
+.ctl-epss-box{display:flex;gap:1rem;align-items:center;flex-wrap:wrap;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:.8rem 1rem;margin-top:.4rem}
+.ctl-epss-box p{flex:1 1 220px;font-size:.82rem;color:#334155;margin:0}
+.ctl-spark{max-width:100%;height:auto}
 .crumbs a{color:#64748b}.crumbs a:hover{color:#2563eb}
 .nav-back:hover{color:#cbd5e1;text-decoration:none}
 main{max-width:820px;margin:2rem auto;padding:0 1.5rem 4rem}
@@ -1994,6 +2209,7 @@ __CVE_REFS_HTML__
     });
   })();</script>
   __CVE_EXPLAINER_HTML__
+  __CVE_TIMELINE_HTML__
 __CVE_DEEP_DIVE_HTML__
   <div class="cta">
     <a href="__BASE_URL__/">vulnfeed</a> aggregates __TOTAL_COUNT__ vulnerabilities from NVD, CISA KEV,
@@ -2086,7 +2302,7 @@ def _cve_explainer(v, pub_fmt):
     return '<div class="explainer">' + " ".join(parts) + "</div>"
 
 
-def _cve_deep_dive(v, related, pub_fmt, date_str):
+def _cve_deep_dive(v, related, pub_fmt, date_str, has_timeline=False):
     """Extended deep-dive section for KEV or CVSS ≥9.0 CVEs."""
     is_kev = v.get("badge") == "ACTIVELY EXPLOITED"
     score  = v.get("score") or 0
@@ -2181,7 +2397,8 @@ def _cve_deep_dive(v, related, pub_fmt, date_str):
         )
 
     sections = []
-    sections.append('<div class="deep-dive"><h2>Risk Timeline</h2>' + timeline_html)
+    # pages with the dated Timeline section don't need this undated summary
+    sections.append('<div class="deep-dive">' + ("" if has_timeline else '<h2>Risk Timeline</h2>' + timeline_html))
     if rem_html:
         sections.append('<h2>Remediation Resources</h2>' + rem_html)
     if rel_html:
@@ -2228,7 +2445,7 @@ def _vendor_page_for(v):
     return None
 
 
-def write_cve_pages(vulns, date_str, base_url=BASE_URL, og_ids=frozenset()):
+def write_cve_pages(vulns, date_str, base_url=BASE_URL, og_ids=frozenset(), timeline=None):
     """Generate individual HTML pages for CVE-YYYY-NNNNN entries and all pinned entries."""
     candidates = [v for v in vulns
                   if v["id"].startswith("CVE-") or v.get("pinned") or v.get("curated")]
@@ -2325,12 +2542,17 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL, og_ids=frozenset()):
                        + " &rsaquo; ".join(f'<a href="{_xe(u)}">{_xe(n)}</a>' for n, u in crumbs[:-1])
                        + f" &rsaquo; <span>{_xe(cve_id)}</span></div>")
         try:
-            pub_iso = datetime.fromisoformat(pub.replace("Z", "+00:00")).strftime("%Y-%m-%dT%H:%M:%S%z")
-            pub_iso = pub_iso[:-2] + ":" + pub_iso[-2:] if pub_iso[-5] in "+-" else pub_iso
+            if len(pub) <= 10:
+                raise ValueError("date only")
+            dt = datetime.fromisoformat(pub.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            pub_iso = dt.isoformat(timespec="seconds")
         except Exception:
             pub_iso = pub_fmt
         org = {"@type": "Organization", "name": "vulnfeed", "url": base_url,
                "logo": {"@type": "ImageObject", "url": f"{base_url}/og.png"}}
+        timeline_html, modified = _cve_timeline(v, (timeline or {}).get(cve_id), date_str)
         article = {
             "@type": "TechArticle",
             "@id": f"{page_url}#article",
@@ -2349,6 +2571,8 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL, og_ids=frozenset()):
                             "actively exploited" if badge == "ACTIVELY EXPLOITED" else "",
                             vendor_pg[1] if vendor_pg else ""] if k)),
         }
+        if modified and modified > pub_fmt:
+            article["dateModified"] = modified
         if cve_id.startswith("CVE-"):
             article["about"] = {"@type": "Thing", "name": cve_id,
                                 "sameAs": f"https://www.cve.org/CVERecord?id={cve_id}"}
@@ -2368,7 +2592,7 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL, og_ids=frozenset()):
 
         vkey    = _vendor_key(v)
         related = [u for u in vendor_map.get(vkey, []) if u["id"] != cve_id][:6] if vkey else []
-        deep    = _cve_deep_dive(v, related, pub_fmt, date_str)
+        deep    = _cve_deep_dive(v, related, pub_fmt, date_str, has_timeline=bool(timeline_html))
 
         page = _CVE_PAGE_HTML
         page = page.replace("__CVE_TITLE_TAG__",      _xe(title_tag))
@@ -2382,6 +2606,7 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL, og_ids=frozenset()):
                             json.dumps(ld, ensure_ascii=False).replace("</", "<\\/"))
         page = page.replace("__CVE_OG_IMAGE__",        og_image)
         page = page.replace("__CVE_CRUMBS_HTML__",     crumbs_html)
+        page = page.replace("__CVE_TIMELINE_HTML__",   timeline_html)
         page = page.replace("__CVE_BADGES__",          badges_html)
         page = page.replace("__CVE_AKA_HTML__",        aka_html)
         page = page.replace("__CVE_ID_ESC__",          _xe(cve_id))
@@ -3936,6 +4161,9 @@ def fetch_osv(days=7):
 # Source: EPSS (Exploit Prediction Scoring System)
 # ---------------------------------------------------------------------------
 
+EPSS_META = {}   # {"date": "YYYY-MM-DD"} — the day FIRST computed the scores
+
+
 def fetch_epss():
     log("Fetching EPSS scores (full dataset)...")
     raw = http_get("https://epss.cyentia.com/epss_scores-current.csv.gz", timeout=90)
@@ -3948,7 +4176,12 @@ def fetch_epss():
         return {}
     scores = {}
     for line in text.splitlines():
-        if line.startswith("#") or line.startswith("cve,"):
+        if line.startswith("#"):
+            m = re.search(r"score_date:(\d{4}-\d{2}-\d{2})", line)
+            if m:
+                EPSS_META["date"] = m.group(1)
+            continue
+        if line.startswith("cve,"):
             continue
         parts = line.split(",")
         if len(parts) >= 3 and parts[0].startswith("CVE-"):
@@ -8801,6 +9034,14 @@ def main():
     vulns = merge(fresh + historical)
     log(f"After dedup/merge: {len(vulns)}")
     improve_titles(vulns)
+    # Entries that came from other sources (e.g. MSRC, older NVD) but are in the
+    # KEV catalog are exploited too, even if their KEV entry is older than 7 days.
+    kev_marked = 0
+    for v in vulns:
+        if v["id"] in KEV_CATALOG and not v.get("badge"):
+            v["badge"] = "ACTIVELY EXPLOITED"
+            kev_marked += 1
+    log(f"  KEV badge added from full catalog: {kev_marked}")
 
     # Fill EPSS on any historical entries that lacked it (older snapshots)
     for v in vulns:
@@ -8925,7 +9166,9 @@ def main():
     # --- CVE pages + stats + vendor pages + sitemap ---
     log("Writing CVE pages...")
     og_ids = write_og_images(vulns, featured, date_str)
-    cve_pages = write_cve_pages(vulns, date_str, og_ids=og_ids)
+    log("Updating CVE timelines...")
+    timeline = update_timeline(vulns, date_str)
+    cve_pages = write_cve_pages(vulns, date_str, og_ids=og_ids, timeline=timeline)
     log("Writing stats page...")
     write_stats_page(vulns, date_str)
     write_trending_page(vulns, date_str)

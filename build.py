@@ -1859,12 +1859,13 @@ _CVE_PAGE_HTML = """\
 <meta property="og:description" content="__CVE_META_DESC__">
 <meta property="og:type" content="article">
 <meta property="og:url" content="__CVE_CANONICAL__">
-<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:image" content="__CVE_OG_IMAGE__">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="__CVE_OG_TITLE__">
 <meta property="og:site_name" content="vulnfeed">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://vulnfeed.it/og.png">
+<meta name="twitter:image" content="__CVE_OG_IMAGE__">
 <meta name="robots" content="__CVE_ROBOTS__">
 <link rel="canonical" href="__CVE_CANONICAL__">
 <link rel="alternate" type="application/rss+xml" title="vulnfeed" href="__BASE_URL__/feed.xml">
@@ -1878,6 +1879,8 @@ nav{background:#0f172a;padding:.75rem 2rem;display:flex;align-items:center;gap:1
 .nav-logo{font-size:1rem;font-weight:700;color:#f1f5f9}
 .nav-logo em{color:#60a5fa;font-style:normal}
 .nav-back{font-size:.8rem;color:#94a3b8}
+.crumbs{font-size:.75rem;color:#64748b;margin-bottom:.9rem}
+.crumbs a{color:#64748b}.crumbs a:hover{color:#2563eb}
 .nav-back:hover{color:#cbd5e1;text-decoration:none}
 main{max-width:820px;margin:2rem auto;padding:0 1.5rem 4rem}
 .badges{display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.8rem}
@@ -1956,6 +1959,7 @@ ul.aff-list li{font-family:ui-monospace,monospace;font-size:.82rem;background:#f
   <a href="__BASE_URL__/" class="nav-back">&#8592; all vulnerabilities</a>
 </nav>
 <main>
+  __CVE_CRUMBS_HTML__
   <div class="badges">__CVE_BADGES__</div>
   <h1>__CVE_ID_ESC__</h1>
   __CVE_AKA_HTML__
@@ -2213,7 +2217,18 @@ def cve_page_indexable(v):
     )
 
 
-def write_cve_pages(vulns, date_str, base_url=BASE_URL):
+def _vendor_page_for(v):
+    """(slug, display name) of the /vendor/ page this vuln is listed on, if any.
+    Uses the same keyword rule as write_vendor_pages()."""
+    hay = " ".join([v.get("id", ""), v.get("title", ""), v.get("description", ""),
+                    *v.get("affected", [])]).lower()
+    for slug, name, kw in VENDOR_PAGES:
+        if kw.lower() in hay:
+            return slug, name
+    return None
+
+
+def write_cve_pages(vulns, date_str, base_url=BASE_URL, og_ids=frozenset()):
     """Generate individual HTML pages for CVE-YYYY-NNNNN entries and all pinned entries."""
     candidates = [v for v in vulns
                   if v["id"].startswith("CVE-") or v.get("pinned") or v.get("curated")]
@@ -2298,17 +2313,53 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL):
             fix_html = ""
 
         aka_prefix = f"{aka} / " if aka else ""
-        ld = {
-            "@context": "https://schema.org",
-            "@type": "Article",
-            "headline": f"{aka_prefix}{cve_id}: {title_short}",
-            "description": desc[:200],
-            "datePublished": pub_fmt,
-            "url": f"{base_url}/cve/{cve_id}.html",
-            "publisher": {"@type": "Organization", "name": "vulnfeed", "url": base_url},
+        page_url = f"{base_url}/cve/{cve_id}.html"
+        og_image = (f"{base_url}/{OG_DIR}/{cve_id}.png" if cve_id in og_ids
+                    else f"{base_url}/og.png")
+        vendor_pg = _vendor_page_for(v)
+        crumbs = [("vulnfeed", f"{base_url}/")]
+        if vendor_pg:
+            crumbs.append((vendor_pg[1], f"{base_url}/vendor/{vendor_pg[0]}.html"))
+        crumbs.append((cve_id, page_url))
+        crumbs_html = ('<div class="crumbs" role="navigation" aria-label="Breadcrumb">'
+                       + " &rsaquo; ".join(f'<a href="{_xe(u)}">{_xe(n)}</a>' for n, u in crumbs[:-1])
+                       + f" &rsaquo; <span>{_xe(cve_id)}</span></div>")
+        try:
+            pub_iso = datetime.fromisoformat(pub.replace("Z", "+00:00")).strftime("%Y-%m-%dT%H:%M:%S%z")
+            pub_iso = pub_iso[:-2] + ":" + pub_iso[-2:] if pub_iso[-5] in "+-" else pub_iso
+        except Exception:
+            pub_iso = pub_fmt
+        org = {"@type": "Organization", "name": "vulnfeed", "url": base_url,
+               "logo": {"@type": "ImageObject", "url": f"{base_url}/og.png"}}
+        article = {
+            "@type": "TechArticle",
+            "@id": f"{page_url}#article",
+            "headline": f"{aka_prefix}{cve_id}: {title}"[:110],
+            "description": desc[:300],
+            "datePublished": pub_iso,
+            "url": page_url,
+            "mainEntityOfPage": page_url,
+            "image": {"@type": "ImageObject", "url": og_image, "width": 1200, "height": 630},
+            "author": {"@type": "Organization", "name": "vulnfeed", "url": base_url},
+            "publisher": org,
+            "inLanguage": "en",
+            "isAccessibleForFree": True,
+            "keywords": ", ".join(dict.fromkeys(
+                k for k in [cve_id, aka, sev.lower() + " vulnerability",
+                            "actively exploited" if badge == "ACTIVELY EXPLOITED" else "",
+                            vendor_pg[1] if vendor_pg else ""] if k)),
         }
-        if aka:
-            ld["alternateName"] = aka
+        if cve_id.startswith("CVE-"):
+            article["about"] = {"@type": "Thing", "name": cve_id,
+                                "sameAs": f"https://www.cve.org/CVERecord?id={cve_id}"}
+            if aka:
+                article["about"]["alternateName"] = aka
+        ld = {"@context": "https://schema.org", "@graph": [
+            article,
+            {"@type": "BreadcrumbList", "itemListElement": [
+                {"@type": "ListItem", "position": i, "name": n, "item": u}
+                for i, (n, u) in enumerate(crumbs, 1)]},
+        ]}
 
         sev_label   = sev.capitalize()
         score_label = f" {score:.1f}" if score is not None else ""
@@ -2327,7 +2378,10 @@ def write_cve_pages(vulns, date_str, base_url=BASE_URL):
         page = page.replace("__CVE_CANONICAL__",       f"{base_url}/cve/{cve_id}.html")
         page = page.replace("__CVE_ROBOTS__",
                             "index,follow" if cve_page_indexable(v) else "noindex,follow")
-        page = page.replace("__CVE_JSON_LD__",         json.dumps(ld, ensure_ascii=False))
+        page = page.replace("__CVE_JSON_LD__",
+                            json.dumps(ld, ensure_ascii=False).replace("</", "<\\/"))
+        page = page.replace("__CVE_OG_IMAGE__",        og_image)
+        page = page.replace("__CVE_CRUMBS_HTML__",     crumbs_html)
         page = page.replace("__CVE_BADGES__",          badges_html)
         page = page.replace("__CVE_AKA_HTML__",        aka_html)
         page = page.replace("__CVE_ID_ESC__",          _xe(cve_id))
@@ -4926,14 +4980,14 @@ def write_vendor_pages(vulns, date_str, base_url=BASE_URL):
         rows = []
         for v in matched:
             sev = v.get("severity", "UNKNOWN")
-            cve_url = v.get("url", "")
+            cve_url = f'/cve/{v["id"]}.html' if v["id"].startswith("CVE-") else v.get("url", "")
             sc_str = f'{v["score"]:.1f}' if v.get("score") is not None else "—"
             epss_str = f'{v["epss_pct"]:.0f}%ile' if v.get("epss_pct") is not None else "—"
             pub = _pub_ymd(v.get("published") or "")
             ttl = _xe((v.get("title") or v["id"])[:120])
             rows.append(
                 f'<tr>'
-                f'<td><a class="cve-id" href="{_xe(cve_url)}" target="_blank" rel="noopener">{_xe(v["id"])}</a></td>'
+                f'<td><a class="cve-id" href="{_xe(cve_url)}">{_xe(v["id"])}</a></td>'
                 f'<td class="ttl">{ttl}</td>'
                 f'<td><span class="sev s{sev}">{sev}</span></td>'
                 f'<td>{sc_str}</td>'
@@ -5121,10 +5175,10 @@ def write_cwe_pages(vulns, date_str, base_url=BASE_URL):
             epss_str = f'{v["epss_pct"]:.0f}%ile' if v.get("epss_pct") is not None else "—"
             pub = _pub_ymd(v.get("published") or "")
             ttl = _xe((v.get("title") or v["id"])[:120])
-            url = _xe(v.get("url", ""))
+            url = _xe(f'/cve/{v["id"]}.html' if v["id"].startswith("CVE-") else v.get("url", ""))
             rows.append(
                 f'<tr>'
-                f'<td><a class="cve-id" href="{url}" target="_blank" rel="noopener">{_xe(v["id"])}</a></td>'
+                f'<td><a class="cve-id" href="{url}">{_xe(v["id"])}</a></td>'
                 f'<td class="ttl">{ttl}</td>'
                 f'<td><span class="sev s{sev}">{sev}</span></td>'
                 f'<td>{sc_str}</td><td>{epss_str}</td>'
@@ -5857,7 +5911,7 @@ tr:hover td{background:var(--bg)}
 @media(max-width:640px){.wrap{padding:1rem}th:nth-child(4),td:nth-child(4){display:none}}"""
 
 
-def _page_head(title, desc, canonical, date_str, extra_css=""):
+def _page_head(title, desc, canonical, date_str, extra_css="", og_image="https://vulnfeed.it/og.png"):
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -5872,12 +5926,15 @@ def _page_head(title, desc, canonical, date_str, extra_css=""):
 <title>{title}</title>
 <meta name="description" content="{desc}">
 <link rel="canonical" href="{canonical}">
-<meta property="og:image" content="https://vulnfeed.it/og.png">
+<meta property="og:title" content="{title}">
+<meta property="og:description" content="{desc}">
+<meta property="og:url" content="{canonical}">
+<meta property="og:image" content="{og_image}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:site_name" content="vulnfeed">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://vulnfeed.it/og.png">
+<meta name="twitter:image" content="{og_image}">
 <style>{_PAGE_CSS}{extra_css}</style>
 </head>"""
 
@@ -5997,6 +6054,197 @@ def write_patch_now_page(vulns, date_str, base_url=BASE_URL):
 
 
 # ---------------------------------------------------------------------------
+# Share images (og:image) for featured / exploited CVEs and this-week.html.
+# Needs Pillow (installed in CI). Without it, pages keep the generic og.png.
+# ---------------------------------------------------------------------------
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:          # build.py stays runnable with the stdlib alone
+    Image = None
+
+OG_DIR = "og"
+OG_MAX = 200                 # cap on per-CVE images per build
+_FONT_DIRS = ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu",
+              "/usr/share/fonts/TTF", "/Library/Fonts", "C:/Windows/Fonts"]
+_font_cache = {}
+
+
+def _og_font(size, bold=False, mono=False):
+    key = (size, bold, mono)
+    if key in _font_cache:
+        return _font_cache[key]
+    name = ("DejaVuSansMono" if mono else "DejaVuSans") + ("-Bold" if bold else "") + ".ttf"
+    font = None
+    for d in _FONT_DIRS:
+        try:
+            font = ImageFont.truetype(os.path.join(d, name), size)
+            break
+        except OSError:
+            continue
+    if font is None:
+        try:
+            font = ImageFont.load_default(size=size)   # Pillow >= 10.1
+        except TypeError:
+            font = ImageFont.load_default()
+    _font_cache[key] = font
+    return font
+
+
+def _og_wrap(draw, text, font, width, max_lines):
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        trial = f"{cur} {w}".strip()
+        if draw.textlength(trial, font=font) <= width:
+            cur = trial
+            continue
+        if cur:
+            lines.append(cur)
+        cur = w
+        if len(lines) == max_lines:
+            break
+    if cur and len(lines) < max_lines:
+        lines.append(cur)
+    if len(lines) == max_lines and " ".join(lines) != " ".join(words):
+        last = lines[-1]
+        while last and draw.textlength(last + "…", font=font) > width:
+            last = last[:-1]
+        lines[-1] = last.rstrip() + "…"
+    return lines
+
+
+_OG_SEV = {"CRITICAL": "#dc2626", "HIGH": "#ea580c", "MEDIUM": "#d97706",
+           "LOW": "#16a34a", "UNKNOWN": "#6b7280"}
+
+
+def _og_chip(draw, x, y, text, bg, font, fg="#ffffff", pad=(16, 8)):
+    w = draw.textlength(text, font=font)
+    box = font.getbbox("Ag")
+    h = box[3] - box[1]
+    draw.rounded_rectangle([x, y, x + w + pad[0] * 2, y + h + pad[1] * 2], radius=8, fill=bg)
+    draw.text((x + pad[0], y + pad[1] - box[1]), text, font=font, fill=fg)
+    return x + w + pad[0] * 2 + 12
+
+
+def _og_canvas():
+    img = Image.new("RGB", (1200, 630), "#0f172a")
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, 1200, 8], fill="#2563eb")
+    logo = _og_font(38, bold=True)
+    d.text((64, 52), "vuln", font=logo, fill="#f1f5f9")
+    d.text((64 + d.textlength("vuln", font=logo), 52), "feed", font=logo, fill="#60a5fa")
+    return img, d
+
+
+def render_cve_og(v, path):
+    img, d = _og_canvas()
+    chip_f = _og_font(24, bold=True)
+    # status chip, top right
+    status = ("ACTIVELY EXPLOITED", "#7c3aed") if v.get("badge") == "ACTIVELY EXPLOITED" else \
+             ("PUBLIC EXPLOIT", "#dc2626") if v.get("poc") or v.get("badge") else None
+    if status:
+        w = d.textlength(status[0], font=chip_f) + 32
+        _og_chip(d, 1136 - w, 52, status[0], status[1], chip_f)
+
+    y = 150
+    aka = v.get("aka")
+    id_f = _og_font(46 if aka else 64, bold=True, mono=True)
+    if aka:
+        d.text((64, y), aka[:28], font=_og_font(64, bold=True), fill="#fbbf24")
+        y += 86
+    d.text((64, y), v["id"], font=id_f, fill="#93c5fd")
+    y += (62 if aka else 88)
+
+    title = v.get("title") or v.get("description") or ""
+    tf = _og_font(40, bold=True)
+    for line in _og_wrap(d, title, tf, 1072, 2 if aka else 3):
+        d.text((64, y), line, font=tf, fill="#f8fafc")
+        y += 54
+
+    # bottom row: severity / CVSS / EPSS
+    x, yb = 64, 520
+    sev = v.get("severity") or "UNKNOWN"
+    score = f" {v['score']:.1f}" if v.get("score") is not None else ""
+    x = _og_chip(d, x, yb, f"{sev}{score}", _OG_SEV.get(sev, "#6b7280"), chip_f)
+    if v.get("epss") is not None and v["epss"] >= 0.01:
+        x = _og_chip(d, x, yb, f"EPSS {v['epss']:.0%}", "#0369a1", chip_f)
+    if v.get("poc") and v.get("badge") == "ACTIVELY EXPLOITED":
+        x = _og_chip(d, x, yb, "PoC", "#dc2626", chip_f)
+    foot = _og_font(22)
+    d.text((1136 - d.textlength("vulnfeed.it", font=foot), yb + 10), "vulnfeed.it", font=foot, fill="#64748b")
+    img.save(path, "PNG", optimize=True)
+
+
+def render_week_og(featured, week_label, path):
+    img, d = _og_canvas()
+    d.text((64, 128), "This week's must-patch vulnerabilities", font=_og_font(46, bold=True), fill="#f8fafc")
+    d.text((64, 190), f"Week of {week_label}", font=_og_font(26), fill="#94a3b8")
+    y = 250
+    idf, tf, chip_f = _og_font(28, bold=True, mono=True), _og_font(28), _og_font(20, bold=True)
+    for i, v in enumerate(featured[:4], 1):
+        d.ellipse([64, y + 2, 104, y + 42], fill="#2563eb")
+        d.text((84 - d.textlength(str(i), font=chip_f) / 2, y + 9), str(i), font=chip_f, fill="#fff")
+        d.text((124, y + 4), v["id"], font=idf, fill="#93c5fd")
+        x = 124 + d.textlength(v["id"], font=idf) + 22
+        label = v.get("aka") or v.get("title") or ""
+        tag = "EXPLOITED" if v.get("badge") == "ACTIVELY EXPLOITED" else ("PoC" if v.get("poc") else "")
+        tag_w = (d.textlength(tag, font=chip_f) + 36) if tag else 0
+        line = _og_wrap(d, label, tf, 1136 - x - tag_w, 1)
+        d.text((x, y + 6), line[0] if line else "", font=tf, fill="#e2e8f0")
+        if tag:
+            _og_chip(d, 1136 - tag_w + 12, y + 4, tag, "#7c3aed" if tag == "EXPLOITED" else "#dc2626",
+                     chip_f, pad=(12, 7))
+        y += 78
+    d.text((64, 568), "vulnfeed.it/this-week.html", font=_og_font(22), fill="#64748b")
+    img.save(path, "PNG", optimize=True)
+
+
+def write_og_images(vulns, featured, date_str):
+    """Render share images. Returns the set of IDs that got one ({} without Pillow)."""
+    if Image is None:
+        log("  Share images skipped (Pillow not installed)")
+        return set()
+    os.makedirs(OG_DIR, exist_ok=True)
+    for f in os.listdir(OG_DIR):
+        if f.endswith(".png"):
+            os.remove(os.path.join(OG_DIR, f))
+
+    cutoff = (datetime.strptime(date_str, "%Y-%m-%d") - timedelta(days=30)).strftime("%Y-%m-%d")
+    picks, seen = [], set()
+    for v in list(featured) + sorted(
+            (v for v in vulns if (v.get("badge") or v.get("aka") or (v.get("poc") and (v.get("score") or 0) >= 7))
+             and _pub_ymd(v.get("published") or "") >= cutoff),
+            key=_hotness, reverse=True):
+        if v["id"] in seen or not re.fullmatch(r"[A-Za-z0-9._-]+", v["id"]):
+            continue
+        seen.add(v["id"])
+        picks.append(v)
+        if len(picks) >= OG_MAX:
+            break
+
+    done = set()
+    for v in picks:
+        try:
+            render_cve_og(v, os.path.join(OG_DIR, f"{v['id']}.png"))
+            done.add(v["id"])
+        except Exception as ex:
+            log(f"  Share image failed for {v['id']}: {ex}")
+    today = datetime.strptime(date_str, "%Y-%m-%d").date()
+    monday = today - timedelta(days=today.weekday())
+    try:
+        render_week_og(featured, _week_label(monday), os.path.join(OG_DIR, "this-week.png"))
+        done.add("this-week")
+    except Exception as ex:
+        log(f"  Share image failed for this-week: {ex}")
+    log(f"  Share images: {len(done)} written → {OG_DIR}/")
+    return done
+
+
+def _week_label(monday):
+    return f"{monday.strftime('%b %-d')} – {(monday + timedelta(days=6)).strftime('%b %-d, %Y')}"
+
+
+# ---------------------------------------------------------------------------
 # This week's must-patch page — a short, stable briefing built from the
 # featured picks; one URL to bookmark, link to and share every week.
 # ---------------------------------------------------------------------------
@@ -6073,10 +6321,10 @@ def _action_html(v):
     return "<b>Fix:</b> check your vendor for an update and apply it as soon as possible."
 
 
-def write_this_week_page(vulns, featured, date_str, base_url=BASE_URL):
+def write_this_week_page(vulns, featured, date_str, base_url=BASE_URL, og_ids=frozenset()):
     today = datetime.strptime(date_str, "%Y-%m-%d").date()
     monday = today - timedelta(days=today.weekday())
-    week_label = f"{monday.strftime('%b %-d')} – {(monday + timedelta(days=6)).strftime('%b %-d, %Y')}"
+    week_label = _week_label(monday)
     week_cut = (today - timedelta(days=7)).isoformat()
 
     cards = []
@@ -6131,6 +6379,8 @@ def write_this_week_page(vulns, featured, date_str, base_url=BASE_URL):
         f"{base_url}/this-week.html",
         date_str,
         extra_css=_THIS_WEEK_CSS,
+        og_image=(f"{base_url}/{OG_DIR}/this-week.png" if "this-week" in og_ids
+                  else f"{base_url}/og.png"),
     )
     radar_block = (f'<h2>Also on the radar this week</h2><ul class="tw-more">{radar_html}</ul>'
                    if radar_html else "")
@@ -8674,12 +8924,13 @@ def main():
 
     # --- CVE pages + stats + vendor pages + sitemap ---
     log("Writing CVE pages...")
-    cve_pages = write_cve_pages(vulns, date_str)
+    og_ids = write_og_images(vulns, featured, date_str)
+    cve_pages = write_cve_pages(vulns, date_str, og_ids=og_ids)
     log("Writing stats page...")
     write_stats_page(vulns, date_str)
     write_trending_page(vulns, date_str)
     write_patch_now_page(vulns, date_str)
-    write_this_week_page(vulns, featured, date_str)
+    write_this_week_page(vulns, featured, date_str, og_ids=og_ids)
     write_zero_days_page(vulns, date_str)
     write_new_this_week_page(vulns, date_str)
     write_search_page(vulns)

@@ -32,6 +32,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Install Pillow (share images)
+        run: pip install --quiet "pillow>=10.1"
+
       - name: Build digest
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}

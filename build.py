@@ -9,6 +9,7 @@ Serve:  python3 -m http.server 8080
 """
 
 import gzip
+import html as _html
 import json
 import os
 import re
@@ -37,8 +38,79 @@ def _xe(s):
 # Utilities
 # ---------------------------------------------------------------------------
 
+_ERR_RE = re.compile(r"HTTP \d{3} —|Network error —|Error —|(XML|JSON|parse) error", re.I)
+_ERRORS = []  # error lines logged during the run (used by source health checks)
+
+
 def log(msg):
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+    if _ERR_RE.search(msg):
+        _ERRORS.append(msg.strip())
+
+
+# ---------------------------------------------------------------------------
+# Source health: every fetcher runs through run_source(), which records how
+# many entries it returned and whether it hit errors. The results go to
+# health.json; the workflow fails the run when a required source is broken,
+# so a dead feed can't go unnoticed for months again.
+# ---------------------------------------------------------------------------
+
+SOURCE_HEALTH = []
+
+
+def run_source(name, fn, *args, min_ok=1, optional=False, **kwargs):
+    """Call fetcher fn and record its health.
+    min_ok: fewest entries a working source returns on a normal day
+            (0 for sources that can legitimately be empty).
+    optional: problems are reported as warnings and never fail the run."""
+    err_start = len(_ERRORS)
+    t0 = time.time()
+    try:
+        result = fn(*args, **kwargs)
+    except Exception as ex:
+        log(f"  {name} crashed: {type(ex).__name__}: {ex}")
+        result = None
+        crash = f"{type(ex).__name__}: {ex}"
+    else:
+        crash = None
+    count = len(result) if result is not None else 0
+    errors = _ERRORS[err_start:]
+
+    if crash:
+        status, detail = "error", crash
+    elif count == 0 and errors:
+        status, detail = "error", errors[-1]
+    elif count < min_ok:
+        status, detail = "low", f"{count} entries (normally at least {min_ok})"
+    else:
+        status, detail = "ok", ""
+    SOURCE_HEALTH.append({
+        "source": name,
+        "count": count,
+        "status": status,
+        "required": not optional,
+        "detail": detail[:300],
+        "seconds": round(time.time() - t0, 1),
+    })
+    if status != "ok":
+        log(f"  HEALTH: {name} {status.upper()} — {detail[:200]}")
+    if result is None:
+        return {} if fn is fetch_epss else []
+    return result
+
+
+def write_health(date_str):
+    bad = [h for h in SOURCE_HEALTH if h["status"] != "ok"]
+    payload = {
+        "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "date": date_str,
+        "ok": not any(h["required"] for h in bad),
+        "sources": SOURCE_HEALTH,
+    }
+    with open("health.json", "w") as f:
+        json.dump(payload, f, indent=1)
+    log(f"Source health: {len(SOURCE_HEALTH) - len(bad)}/{len(SOURCE_HEALTH)} ok"
+        + (f" — problems: {', '.join(h['source'] for h in bad)}" if bad else ""))
 
 
 def http_get(url, timeout=30, headers=None):
@@ -391,75 +463,57 @@ def fetch_ubuntu():
 # Source: Debian Security Advisories (debian-security-announce mailing list)
 # ---------------------------------------------------------------------------
 
-def fetch_debian():
+def fetch_debian(days=7):
+    # The mailing-list thread index stopped updating mid-2026, so list DSAs from
+    # the official RDF feed and fetch each announcement only for its CVE IDs.
     log("Fetching Debian DSAs...")
-    year = datetime.now(timezone.utc).year
-    index_url = f"https://lists.debian.org/debian-security-announce/{year}/threads.html"
-    raw = http_get(index_url)
+    raw = http_get("https://www.debian.org/security/dsa-long")
     if not raw:
         return []
-
-    content = raw.decode("utf-8", errors="replace")
-    # Links are: <a name="NNNNN" href="msgNNNNN.html">subject</a>
-    msgs = re.findall(
-        r'<a name="\d+" href="(msg\d+\.html)">(\[SECURITY\][^<]+)</a>',
-        content
-    )
-    if not msgs:
-        log("  Debian: no messages found on index page")
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as ex:
+        log(f"  Debian XML error: {ex}")
         return []
 
-    cut = cutoff_utc(hours=24 * 7)
+    RSS = "{http://purl.org/rss/1.0/}"
+    DC = "{http://purl.org/dc/elements/1.1/}"
+    cut = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
     results = []
-    base = f"https://lists.debian.org/debian-security-announce/{year}/"
 
-    for href, subject in msgs[-60:]:
-        msg_raw = http_get(base + href)
-        if not msg_raw:
+    for item in root.iter(RSS + "item"):
+        title = (item.findtext(RSS + "title") or "").strip()   # DSA-6732-1 haproxy - security update
+        link = (item.findtext(RSS + "link") or "").strip()
+        date = (item.findtext(DC + "date") or "").strip()[:10]
+        desc = strip_html(item.findtext(RSS + "description") or "")
+        if date and date < cut:
             continue
+        m = re.match(r"(DSA-\d+-\d+)\s+(\S+)", title)
+        if not m:
+            continue
+        dsa_id = m.group(1).replace("DSA-", "DSA ", 1)
+        pkg = m.group(2).lower()
 
-        msg = msg_raw.decode("utf-8", errors="replace")
+        cves = []
+        msg_raw = http_get(link) if link else None
+        if msg_raw:
+            cves = re.findall(r"CVE-\d{4}-\d+", msg_raw.decode("utf-8", errors="replace"))
+            time.sleep(0.5)  # polite crawling
 
-        # Date: Sat, 13 Jun 2026 17:12:10 +0000
-        date_m = re.search(r"<em>Date</em>:\s*([^\n<]+)", msg)
-        pub = date_m.group(1).strip() if date_m else ""
-        try:
-            pub_dt = parsedate_to_datetime(pub).astimezone(timezone.utc)
-            if pub_dt < cut:
-                continue
-        except Exception:
-            pass  # include if date unparseable
-
-        cves = re.findall(r"CVE-\d{4}-\d+", msg)
-        # Extract DSA ID from subject: [SECURITY] [DSA 6344-1] chromium ...
-        dsa_m = re.search(r"\[DSA[^\]]+\]", subject)
-        dsa_id = dsa_m.group(0).strip("[]") if dsa_m else subject.split()[0]
-        msg_url = base + href
-
-        # Extract package name: "[SECURITY] [DSA 6344-1] chromium security update"
-        fix_cmd = None
-        pkg_m = re.search(r"\[DSA[^\]]+\]\s+(.+?)(?:\s+(?:security )?update)?\s*$",
-                          subject, re.IGNORECASE)
-        if pkg_m:
-            pkg = pkg_m.group(1).strip().lower()
-            if pkg:
-                fix_cmd = f"sudo apt install --only-upgrade {pkg}"
-
+        desc = re.sub(r"\s*https://security-tracker\S+", "", desc).strip()
         results.append({
             "id": dsa_id,
-            "title": subject.strip(),
-            "description": strip_html(subject.strip()),
+            "title": f"[DSA {m.group(1)[4:]}] {pkg} security update",
+            "description": desc[:600] or title,
             "score": None,
             "severity": "UNKNOWN",
             "source": "Debian",
-            "published": pub,
-            "references": [msg_url],
+            "published": f"{date}T00:00:00Z" if date else "",
+            "references": [link, f"https://security-tracker.debian.org/tracker/{m.group(1)}"],
             "affected": list(dict.fromkeys(cves))[:8],
-            "url": msg_url,
-            "fix": fix_cmd,
+            "url": link,
+            "fix": f"sudo apt install --only-upgrade {pkg}",
         })
-
-        time.sleep(0.5)  # polite crawling
 
     log(f"  Debian: {len(results)} advisories")
     return results
@@ -662,50 +716,47 @@ def fetch_kubernetes(days=90):  # CVEs are infrequent; 90-day window catches rec
 
 def fetch_exploitdb(days=7):
     log("Fetching Exploit-DB...")
-    # Use their JSON search API — RSS is often blocked by Cloudflare
-    after = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
-    url = (
-        "https://www.exploit-db.com/search"
-        f"?date_from={after}&type=exploits&order_by=date_published&order=desc&draw=1&start=0&length=100"
-    )
-    raw = http_get(url, headers={
-        "Accept": "application/json, text/javascript, */*",
-        "X-Requested-With": "XMLHttpRequest",
-        "Referer": "https://www.exploit-db.com/",
-    })
+    # The JSON search endpoint returns HTTP 500 since late 2026; the RSS feed
+    # lists the latest 50 exploits. Exploit-DB can go weeks without posting,
+    # so 0 results is normal.
+    raw = http_get("https://www.exploit-db.com/rss.xml")
     if not raw:
         log("  Exploit-DB: no response, skipping")
         return []
-
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as ex:
-        log(f"  Exploit-DB JSON error: {ex}")
+        root = ET.fromstring(raw)
+    except ET.ParseError as ex:
+        log(f"  Exploit-DB XML error: {ex}")
         return []
 
+    cut = cutoff_utc(hours=24 * days)
     results = []
-    for item in data.get("data", []):
-        eid   = str(item.get("id", ""))
-        title = strip_html(item.get("description_main") or item.get("description") or "").strip()
-        date  = (item.get("date_published") or item.get("date") or "")[:10]
-        cve   = (item.get("codes") or "").strip()  # may be "CVE-XXXX-YYYY"
-        etype = (item.get("type", {}) or {}).get("name", "") if isinstance(item.get("type"), dict) else ""
-        platform = (item.get("platform", {}) or {}).get("name", "") if isinstance(item.get("platform"), dict) else ""
-
-        cve_ids = re.findall(r"CVE-\d{4}-\d+", cve + " " + title)
-        link = f"https://www.exploit-db.com/exploits/{eid}" if eid else ""
-        pub  = f"{date}T00:00:00Z" if date else ""
+    for item in root.iter("item"):
+        raw_title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        pub = (item.findtext("pubDate") or "").strip()
+        try:
+            pub_dt = parsedate_to_datetime(pub).astimezone(timezone.utc)
+        except Exception:
+            continue
+        if pub_dt < cut:
+            continue
+        m = re.match(r"\[(\w+)\]\s*(.+)", raw_title)
+        etype, title = (m.group(1), m.group(2)) if m else ("", raw_title)
+        eid_m = re.search(r"/exploits/(\d+)", link)
+        eid = eid_m.group(1) if eid_m else ""
+        cve_ids = re.findall(r"CVE-\d{4}-\d+", raw_title)
 
         results.append({
             "id": cve_ids[0] if cve_ids else (f"EDB-{eid}" if eid else title[:20]),
             "title": title[:160],
-            "description": f"[{etype}] [{platform}] {title}".strip("[] ") if (etype or platform) else title,
+            "description": f"[{etype}] {title}" if etype else title,
             "score": None,
             "severity": "HIGH",
             "source": "Exploit-DB",
-            "published": pub,
+            "published": pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "references": [link] if link else [],
-            "affected": ([etype] if etype else []) + ([platform] if platform else []) + cve_ids[:2],
+            "affected": ([etype] if etype else []) + cve_ids[:2],
             "url": link,
             "badge": "PUBLIC EXPLOIT",
         })
@@ -820,7 +871,7 @@ def fetch_redhat(days=7):
 
 def fetch_cisco():
     log("Fetching Cisco PSIRT advisories...")
-    raw = http_get("https://sec.cloudapps.cisco.com/security/center/rss/advisory.xml")
+    raw = http_get("https://sec.cloudapps.cisco.com/security/center/psirtrss20/CiscoSecurityAdvisory.xml")
     if not raw:
         return []
 
@@ -842,12 +893,19 @@ def fetch_cisco():
         pub   = (item.findtext("pubDate") or "").strip()
 
         try:
-            if parsedate_to_datetime(pub).astimezone(timezone.utc) < cut:
+            pub_dt = datetime.strptime(pub[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        except ValueError:
+            try:
+                pub_dt = parsedate_to_datetime(pub).astimezone(timezone.utc)
+            except Exception:
+                pub_dt = None
+        if pub_dt:
+            if pub_dt < cut:
                 continue
-        except Exception:
-            pass
+            pub = pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        cves  = list(dict.fromkeys(re.findall(r"CVE-\d{4}-\d+", desc + " " + title)))
+        text = _html.unescape(desc)
+        cves  = list(dict.fromkeys(re.findall(r"CVE-\d{4}-\d+", text + " " + title)))
         score_raw = item.findtext("cvss:score", namespaces=ns)
         score = None
         try:
@@ -861,6 +919,11 @@ def fetch_cisco():
             elif score >= 7.0: sev = "HIGH"
             elif score >= 4.0: sev = "MEDIUM"
             else:              sev = "LOW"
+        else:
+            sir = re.search(r"Security Impact Rating:\s*(Critical|High|Medium|Low)", text, re.I)
+            if sir:
+                sev = sir.group(1).upper()
+        desc = re.split(r"<p>This advisory is available|Security Impact Rating:", text)[0]
 
         advisory_id = re.search(r"cisco-sa-[\w-]+", link)
         vid = advisory_id.group(0).upper() if advisory_id else (cves[0] if cves else title[:60])
@@ -1185,68 +1248,42 @@ def fetch_fortinet():
 
 
 # ---------------------------------------------------------------------------
-# Source: Juniper Security Advisories (JSA) RSS
+# Source: Juniper Security Advisories (JSA)
+# The old kb.juniper.net RSS feed now redirects to an HTML portal, so we pull
+# CVEs Juniper published as a CNA (sirt@juniper.net) from the NVD API instead.
 # ---------------------------------------------------------------------------
 
-def fetch_juniper():
-    log("Fetching Juniper Security Advisories...")
-    raw = http_get(
-        "https://kb.juniper.net/InfoCenter/index?page=rss&channel=SECURITY_ADVISORIES"
+def fetch_juniper(days=119):  # NVD caps date ranges at 120 days
+    log(f"Fetching Juniper advisories (CNA records, last {days} days)...")
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=days)
+    fmt = "%Y-%m-%dT%H:%M:%S.000"
+    url = (
+        "https://services.nvd.nist.gov/rest/json/cves/2.0"
+        "?sourceIdentifier=sirt%40juniper.net"
+        f"&pubStartDate={start.strftime(fmt)}&pubEndDate={now.strftime(fmt)}"
+        "&resultsPerPage=2000"
     )
-    if not raw:
+    time.sleep(6)  # stay under NVD's anonymous rate limit
+    raw = _http_get_retry(url, retries=3, backoff=15)
+    if raw is None:
         return []
-
-    cut = cutoff_utc(hours=24 * 365)
-    results = []
-
     try:
-        root = ET.fromstring(raw)
-    except ET.ParseError as ex:
-        log(f"  Juniper XML error: {ex}")
+        data = json.loads(raw)
+    except json.JSONDecodeError as ex:
+        log(f"  Juniper JSON error: {ex}")
         return []
 
-    for item in root.iter("item"):
-        title = (item.findtext("title") or "").strip()
-        link  = (item.findtext("link")  or "").strip()
-        desc  = (item.findtext("description") or "").strip()
-        pub   = (item.findtext("pubDate") or "").strip()
-
-        try:
-            if parsedate_to_datetime(pub).astimezone(timezone.utc) < cut:
-                continue
-        except Exception:
-            pass
-
-        cves  = list(dict.fromkeys(re.findall(r"CVE-\d{4}-\d+", desc + " " + title)))
-        cvss_m = re.search(r"CVSS[^:]*:\s*(\d+(?:\.\d+)?)", desc, re.I)
-        score = None
-        try:
-            score = float(cvss_m.group(1)) if cvss_m else None
-        except (ValueError, TypeError):
-            pass
-
-        sev = "UNKNOWN"
-        if score is not None:
-            if score >= 9.0:   sev = "CRITICAL"
-            elif score >= 7.0: sev = "HIGH"
-            elif score >= 4.0: sev = "MEDIUM"
-            else:              sev = "LOW"
-
-        jsa_m = re.search(r"JSA\d+", title + " " + link, re.I)
-        vid = jsa_m.group(0).upper() if jsa_m else (cves[0] if cves else title[:60])
-
-        results.append({
-            "id": vid,
-            "title": title,
-            "description": strip_html(desc)[:600],
-            "score": score,
-            "severity": sev,
-            "source": "Juniper",
-            "published": pub,
-            "references": [link] + [f"https://nvd.nist.gov/vuln/detail/{c}" for c in cves[:2]],
-            "affected": cves[:8],
-            "url": link,
-        })
+    results = []
+    for item in data.get("vulnerabilities", []):
+        cve = item.get("cve", {})
+        v = _parse_nvd_entry(cve)
+        jsa = next((r["url"] for r in cve.get("references", [])
+                    if "juniper.net/JSA" in (r.get("url") or "")), None)
+        v["source"] = "Juniper"
+        if jsa:
+            v["url"] = jsa
+        results.append(v)
 
     log(f"  Juniper: {len(results)} advisories")
     return results
@@ -2328,6 +2365,7 @@ def write_sitemap(cve_pages, date_str, base_url=BASE_URL, vendor_pages=None,
 
     entries = [url_entry(f"{base_url}/", "hourly", "1.0")]
     entries.append(url_entry(f"{base_url}/trending.html", "hourly", "0.8"))
+    entries.append(url_entry(f"{base_url}/this-week.html", "daily", "0.9"))
     entries.append(url_entry(f"{base_url}/patch-now.html", "hourly", "0.9"))
     entries.append(url_entry(f"{base_url}/zero-days.html", "hourly", "0.9"))
     entries.append(url_entry(f"{base_url}/new-this-week.html", "daily", "0.8"))
@@ -2377,7 +2415,7 @@ def write_indexnow_urls(cve_pages, date_str, base_url=BASE_URL, hours=6):
     and published in the last `hours` (one build cycle + margin) or featured,
     so each new CVE page is pinged about once rather than on every build.
     """
-    urls = [f"{base_url}/", f"{base_url}/patch-now.html", f"{base_url}/zero-days.html",
+    urls = [f"{base_url}/", f"{base_url}/this-week.html", f"{base_url}/patch-now.html", f"{base_url}/zero-days.html",
             f"{base_url}/trending.html", f"{base_url}/new-this-week.html",
             f"{base_url}/digest/{date_str}.html"]
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
@@ -2690,6 +2728,7 @@ kbd{background:#f1f5f9;padding:.1rem .3rem;border-radius:3px;border:1px solid #c
     <div class="hmeta" style="margin-top:.35rem">NVD &middot; Ubuntu &middot; Debian &middot; CISA KEV &middot; OSS-Security &middot; OpenStack &middot; Kubernetes &middot; Exploit-DB &middot; Red Hat &middot; GitHub &middot; OSV</div>
     <div style="margin-top:.5rem;display:flex;gap:.4rem;align-items:center;justify-content:flex-end;flex-wrap:wrap">
       <select id="datePicker" class="hsel"><option value="">Today (live)</option></select>
+      <a class="hlink" href="/this-week.html" style="border-color:#f59e0b;color:#fbbf24">&#128293;&nbsp;This week</a>
       <a class="hlink" href="/patch-now.html" style="border-color:#7c3aed;color:#a78bfa">&#128683;&nbsp;Patch now</a>
       <a class="hlink" href="/zero-days.html" style="border-color:#dc2626;color:#f87171">&#9888;&nbsp;0-days</a>
       <a class="hlink" href="/new-this-week.html">&#128197;&nbsp;New this week</a>
@@ -5958,6 +5997,190 @@ def write_patch_now_page(vulns, date_str, base_url=BASE_URL):
 
 
 # ---------------------------------------------------------------------------
+# This week's must-patch page — a short, stable briefing built from the
+# featured picks; one URL to bookmark, link to and share every week.
+# ---------------------------------------------------------------------------
+
+_THIS_WEEK_CSS = """
+.tw-week{font-size:.8rem;color:var(--muted);margin-bottom:1.5rem}
+.tw-card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1.2rem 1.35rem;margin-bottom:1rem;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+.tw-top{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.35rem}
+.tw-rank{font-size:.8rem;font-weight:800;color:#fff;background:var(--hdr);border-radius:50%;width:1.6rem;height:1.6rem;display:inline-flex;align-items:center;justify-content:center}
+.tw-aka{font-size:.7rem;font-weight:700;background:#fef3c7;color:#92400e;border-radius:3px;padding:.05rem .35rem}
+.tw-card h3{font-size:1.02rem;font-weight:750;margin:.1rem 0 .55rem;line-height:1.35}
+.tw-card h3 a{color:var(--text);text-decoration:none}.tw-card h3 a:hover{color:var(--accent)}
+.tw-sum{font-size:.85rem;color:#334155;margin-bottom:.75rem}
+.tw-why{list-style:none;font-size:.8rem;margin-bottom:.75rem}
+.tw-why li{padding:.12rem 0}
+.tw-why .k{color:#6d28d9;font-weight:700}.tw-why .p{color:#dc2626;font-weight:700}
+.tw-do{font-size:.8rem;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:.6rem .8rem}
+.tw-do code{font-family:ui-monospace,monospace;font-size:.75rem;background:#0f172a;color:#e2e8f0;padding:.15rem .4rem;border-radius:4px;word-break:break-all}
+.tw-do a,.tw-more a{color:var(--accent)}
+.tw-more{font-size:.8rem;list-style:none;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:.4rem 1rem}
+.tw-more li{padding:.45rem 0;border-bottom:1px solid var(--border)}.tw-more li:last-child{border:0}
+.tw-num{display:flex;gap:1.5rem;flex-wrap:wrap;font-size:.8rem;color:var(--muted);margin:1.5rem 0}
+.tw-num b{display:block;font-size:1.4rem;color:var(--text);letter-spacing:-.03em}
+.sub-box{margin:2rem 0;padding:1rem 1.1rem;border:1px solid #bfdbfe;background:#eff6ff;border-radius:10px}
+.sub-box h2{margin:0 0 .25rem;font-size:.95rem;color:#1e3a8a;text-transform:none;letter-spacing:0}
+.sub-box p{margin:0 0 .7rem;font-size:.8rem;color:#475569}
+.sub-box form{display:flex;gap:.5rem;flex-wrap:wrap}
+.sub-box input{flex:1 1 220px;min-width:0;padding:.5rem .7rem;border:1px solid #cbd5e1;border-radius:6px;font-size:.85rem}
+.sub-box button{padding:.5rem 1rem;border:0;border-radius:6px;background:#2563eb;color:#fff;font-weight:700;font-size:.85rem;cursor:pointer}
+.sub-box .sub-ok{display:none;font-size:.85rem;color:#166534;font-weight:600}
+"""
+
+
+def _first_sentences(text, limit=280):
+    """Trim a description to whole sentences, at most ~limit characters."""
+    text = re.sub(r"\s+", " ", strip_html(text or "")).strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    return cut[:end + 1] if end > 80 else cut.rsplit(" ", 1)[0] + "…"
+
+
+def _urgency_points(v):
+    pts = []
+    if v.get("badge") == "ACTIVELY EXPLOITED":
+        pts.append('<span class="k">&#9888; Exploited in the wild</span> — listed in the CISA Known Exploited Vulnerabilities catalog')
+    elif v.get("badge"):
+        pts.append(f'<span class="k">&#9888; {_xe(v["badge"].capitalize())}</span>')
+    if v.get("poc"):
+        pts.append('<span class="p">&#128680; Public exploit code</span> is available, so attacks are easy to copy')
+    if v.get("epss") is not None and v["epss"] >= 0.01:
+        top = f" (top {max(100 - (v.get('epss_pct') or 0), 0.1):.1f}% of all CVEs)" if v.get("epss_pct") else ""
+        pts.append(f"<b>{v['epss']:.0%}</b> chance of exploitation in the next 30 days (EPSS){top}")
+    if v.get("score") is not None:
+        pts.append(f"CVSS <b>{v['score']:.1f}</b> — {_xe((v.get('severity') or 'unknown').lower())} severity")
+    return pts
+
+
+def _action_html(v):
+    if v.get("fix"):
+        return f"<b>Fix:</b> <code>{_xe(v['fix'])}</code>"
+    # Prefer the vendor's own advisory over aggregators (NVD, CISA's KEV catalog)
+    def vendorish(u):
+        return u and not any(h in u for h in ("nvd.nist.gov", "cisa.gov", "cve.org"))
+    url = next((u for u in [v.get("url")] + list(v.get("references") or []) if vendorish(u)), None)
+    if url:
+        host = urlparse(url).netloc.replace("www.", "")
+        return (f'<b>Fix:</b> apply the vendor update — see the advisory on '
+                f'<a href="{_xe(url)}" rel="noopener">{_xe(host)}</a>.')
+    if v["id"].startswith("CVE-"):
+        return (f'<b>Fix:</b> apply the vendor update — vendor advisories are linked from '
+                f'<a href="https://nvd.nist.gov/vuln/detail/{_xe(v["id"])}" rel="noopener">NVD</a>.')
+    return "<b>Fix:</b> check your vendor for an update and apply it as soon as possible."
+
+
+def write_this_week_page(vulns, featured, date_str, base_url=BASE_URL):
+    today = datetime.strptime(date_str, "%Y-%m-%d").date()
+    monday = today - timedelta(days=today.weekday())
+    week_label = f"{monday.strftime('%b %-d')} – {(monday + timedelta(days=6)).strftime('%b %-d, %Y')}"
+    week_cut = (today - timedelta(days=7)).isoformat()
+
+    cards = []
+    for i, v in enumerate(featured, 1):
+        vid = v["id"]
+        href = f"/cve/{vid}.html" if vid.startswith("CVE-") else (v.get("url") or "#")
+        sev = v.get("severity", "UNKNOWN")
+        aka = f'<span class="tw-aka">{_xe(v["aka"])}</span>' if v.get("aka") else ""
+        why = "".join(f"<li>{p}</li>" for p in _urgency_points(v))
+        cards.append(f"""
+  <article class="tw-card">
+    <div class="tw-top"><span class="tw-rank">{i}</span>
+      <a class="cve-id" href="{_xe(href)}">{_xe(vid)}</a>
+      <span class="sev s{sev}">{sev}</span>{aka}
+      <span class="src-tag">{_xe(v.get("source", ""))}</span>
+      <span style="font-size:.72rem;color:var(--muted)">published {_pub_ymd(v.get("published") or "")}</span></div>
+    <h3><a href="{_xe(href)}">{_xe((v.get("title") or vid)[:160])}</a></h3>
+    <p class="tw-sum">{_xe(_first_sentences(v.get("description")))}</p>
+    <ul class="tw-why">{why}</ul>
+    <div class="tw-do">{_action_html(v)}</div>
+  </article>""")
+
+    feat_ids = {v["id"] for v in featured}
+    week = [v for v in vulns if (_pub_ymd(v.get("published") or "") or "") >= week_cut]
+    radar, radar_vendors = [], set()
+    for v in sorted((v for v in week if v["id"] not in feat_ids and v["id"].startswith("CVE-")
+                     and (v.get("badge") or v.get("poc"))), key=_hotness, reverse=True):
+        vk = _featured_vendor(v)
+        if vk and vk in radar_vendors:
+            continue   # one line per vendor keeps the list varied
+        radar_vendors.add(vk)
+        radar.append(v)
+        if len(radar) == 8:
+            break
+    radar_html = "".join(
+        f'<li><a class="cve-id" href="/cve/{_xe(v["id"])}.html">{_xe(v["id"])}</a> '
+        f'{_xe((v.get("title") or "")[:110])} '
+        + ('<span class="badge-kev">KEV</span> ' if v.get("badge") == "ACTIVELY EXPLOITED" else "")
+        + ('<span class="badge-poc">PoC</span>' if v.get("poc") else "")
+        + "</li>"
+        for v in radar)
+
+    n_new = len(week)
+    n_crit = sum(1 for v in week if v.get("severity") == "CRITICAL")
+    n_kev = sum(1 for v in week if v.get("badge") == "ACTIVELY EXPLOITED")
+    n_poc = sum(1 for v in week if v.get("poc"))
+
+    names = ", ".join(_xe(v.get("aka") or v["id"]) for v in featured[:3])
+    head = _page_head(
+        f"This Week's Must-Patch Vulnerabilities ({week_label}) | vulnfeed",
+        f"The {len(featured)} vulnerabilities to patch first this week, ranked by real-world exploitation: {names}. Updated every 4 hours.",
+        f"{base_url}/this-week.html",
+        date_str,
+        extra_css=_THIS_WEEK_CSS,
+    )
+    radar_block = (f'<h2>Also on the radar this week</h2><ul class="tw-more">{radar_html}</ul>'
+                   if radar_html else "")
+    body_cards = "".join(cards) or '<div class="empty">No standout vulnerabilities this week.</div>'
+
+    page = f"""{head}
+<body>
+{_page_header(extra_links='<a class="hlink" href="/patch-now.html">Full patch list</a><a class="hlink" href="/zero-days.html">Zero-days</a>')}
+<div class="wrap" style="max-width:820px">
+  <h1>&#128293; This week's must-patch vulnerabilities</h1>
+  <p class="tw-week">Week of {week_label} · updated {date_str} · the {len(featured)} vulnerabilities to fix first, ranked by real-world exploitation (CISA KEV), public exploit code, EPSS and severity, at most one per vendor.</p>
+  {body_cards}
+  <div class="tw-num">
+    <div><b>{n_new:,}</b>new vulnerabilities in the last 7 days</div>
+    <div><b>{n_crit:,}</b>critical</div>
+    <div><b>{n_kev:,}</b>actively exploited</div>
+    <div><b>{n_poc:,}</b>with public exploit code</div>
+  </div>
+  {radar_block}
+  <div class="sub-box" id="tw-sub">
+    <h2>Get this list every Monday</h2>
+    <p>A free weekly email with the vulnerabilities to patch first, plus alerts when something critical is exploited. Unsubscribe anytime.</p>
+    <form id="tw-sub-form"><input type="email" name="email" required placeholder="you@company.com" aria-label="Email address"><button type="submit">Subscribe</button></form>
+    <div class="sub-ok">&#10003; Check your inbox to confirm your subscription.</div>
+  </div>
+  <script>(function(){{
+    var box=document.getElementById("tw-sub");
+    try{{if(localStorage.getItem("vf_subscribed")==="1"){{box.style.display="none";return;}}}}catch(_){{}}
+    var f=document.getElementById("tw-sub-form");
+    f.addEventListener("submit",function(e){{
+      e.preventDefault();
+      var b=f.querySelector("button");b.disabled=true;b.textContent="Sending…";
+      var body=new URLSearchParams({{email:f.email.value,embed:"1"}});
+      function done(){{try{{localStorage.setItem("vf_subscribed","1");}}catch(_){{}}
+        f.style.display="none";box.querySelector(".sub-ok").style.display="block";
+        if(window.gtag)gtag("event","sign_up",{{method:"this_week"}});}}
+      fetch("https://buttondown.com/api/emails/embed-subscribe/vulnfeed",{{method:"POST",body:body}}).then(done).catch(done);
+    }});
+  }})();</script>
+  <p style="margin-top:1.5rem;font-size:.75rem;color:var(--muted)">Sources: NVD, CISA KEV, Microsoft, Cisco, Fortinet, Juniper, Red Hat, GitHub, EPSS (FIRST.org) and more. See the <a href="/" style="color:var(--accent)">live feed</a> for everything else.</p>
+</div>
+</body>
+</html>"""
+
+    with open("this-week.html", "w", encoding="utf-8") as f:
+        f.write(page)
+    log(f"  Written: this-week.html ({len(featured)} featured, {len(radar)} on the radar)")
+
+
+# ---------------------------------------------------------------------------
 # Zero-days page
 # ---------------------------------------------------------------------------
 
@@ -6416,6 +6639,7 @@ and curated must-patch lists for sysadmins and security engineers.
 
 ## Key pages
 
+- [{base_url}/this-week.html]({base_url}/this-week.html): This week's top 4 must-patch vulnerabilities (one per vendor) with a plain-English summary, why each is urgent and how to fix it. Use this to answer "what are the most important vulnerabilities this week?"
 - [{base_url}/patch-now.html]({base_url}/patch-now.html): Curated must-patch list. Tier 1 = CISA KEV (actively exploited, patch immediately). Tier 2 = public PoC exploit available (patch soon). Updated every 4h. Use this to answer "what should I patch right now?"
 - [{base_url}/zero-days.html]({base_url}/zero-days.html): Zero-day and active exploit tracker. Two sections: confirmed in-the-wild exploitation (CISA KEV) and CVEs with public proof-of-concept code not yet KEV-listed.
 - [{base_url}/new-this-week.html]({base_url}/new-this-week.html): All CVEs published in the last 7 days, sorted by severity/EPSS. Stats: total new, critical, high, KEV, PoC counts.
@@ -8247,7 +8471,7 @@ def main():
 
     # --- Fresh fetch ---
     fresh = []
-    nvd_results = fetch_nvd()
+    nvd_results = run_source("NVD", fetch_nvd, min_ok=100)
     if not nvd_results:
         # NVD was unreachable — pull recent NVD entries from yesterday's snapshot
         # so the 24h view doesn't go empty during outages.
@@ -8275,29 +8499,35 @@ def main():
 
     time.sleep(2)
 
-    fresh += fetch_ubuntu()
-    fresh += fetch_debian()
-    fresh += fetch_cisa()
-    fresh += fetch_oss_security()
-    fresh += fetch_github_advisories()
-    fresh += fetch_osv()
-    fresh += fetch_kubernetes()
-    fresh += fetch_exploitdb()
-    fresh += fetch_redhat()
-    fresh += fetch_cisco()
-    fresh += fetch_arista()
-    fresh += fetch_msrc()
-    fresh += fetch_fortinet()
-    fresh += fetch_juniper()
-    fresh += fetch_openstack_ossa(months=3)
-    fresh += fetch_openstack_ossn(months=3)
+    fresh += run_source("Ubuntu", fetch_ubuntu)
+    fresh += run_source("Debian", fetch_debian)
+    fresh += run_source("CISA KEV", fetch_cisa, min_ok=0)
+    fresh += run_source("OSS-Security", fetch_oss_security, min_ok=5)
+    fresh += run_source("GitHub Advisories", fetch_github_advisories, min_ok=10)
+    fresh += run_source("OSV", fetch_osv)
+    fresh += run_source("Kubernetes", fetch_kubernetes, min_ok=0)
+    fresh += run_source("Exploit-DB", fetch_exploitdb, min_ok=0)
+    fresh += run_source("Red Hat", fetch_redhat, min_ok=10)
+    fresh += run_source("Cisco", fetch_cisco)
+    fresh += run_source("Arista", fetch_arista)
+    fresh += run_source("Microsoft", fetch_msrc, min_ok=100)
+    fresh += run_source("Fortinet", fetch_fortinet)
+    juniper = run_source("Juniper", fetch_juniper)
+    if juniper:
+        # Same CVE also comes from the NVD feed; keep the vendor-labelled copy.
+        jids = {v["id"] for v in juniper}
+        fresh = [v for v in fresh if not (v.get("source") == "NVD" and v["id"] in jids)]
+    fresh += juniper
+    fresh += run_source("OpenStack OSSA", fetch_openstack_ossa, months=3, min_ok=0)
+    # wiki.openstack.org has refused connections since late 2026
+    fresh += run_source("OpenStack OSSN", fetch_openstack_ossn, months=3, min_ok=0, optional=True)
     fresh += load_pinned()
 
     log(f"Fresh total: {len(fresh)}")
 
     # --- EPSS annotation on fresh (stored in snapshot for trending delta) ---
     log("Annotating EPSS scores...")
-    epss_data = fetch_epss()
+    epss_data = run_source("EPSS", fetch_epss, min_ok=100000)
     epss_hits = 0
     for v in fresh:
         ep = epss_data.get(v["id"])
@@ -8403,7 +8633,7 @@ def main():
 
     # --- Featured cards: only the latest/hottest few from the last FEATURED_DAYS ---
     log(f"Selecting featured vulns (top {FEATURED_COUNT}, last {FEATURED_DAYS} days)...")
-    select_featured(vulns)
+    featured = select_featured(vulns)
 
     # --- Vendor fix commands: propagate from advisories to CVE entries ---
     # Ubuntu/Debian advisories have USN/DSA ids and carry fix cmds; Red Hat entries
@@ -8432,7 +8662,8 @@ def main():
         source_counts[src] = source_counts.get(src, 0) + 1
 
     # --- News ---
-    news = fetch_news(days=3)
+    news = run_source("News", fetch_news, days=3, optional=True)
+    write_health(date_str)
 
     # --- API outputs ---
     log("Writing API outputs...")
@@ -8448,6 +8679,7 @@ def main():
     write_stats_page(vulns, date_str)
     write_trending_page(vulns, date_str)
     write_patch_now_page(vulns, date_str)
+    write_this_week_page(vulns, featured, date_str)
     write_zero_days_page(vulns, date_str)
     write_new_this_week_page(vulns, date_str)
     write_search_page(vulns)

@@ -69,6 +69,26 @@ jobs:
         continue-on-error: true  # search-engine ping is best effort
         run: python3 indexnow.py
 
+      - name: Check data source health
+        if: always() && hashFiles('health.json') != ''
+        run: |
+          python3 - <<'PY'
+          import json, os
+          h = json.load(open("health.json"))
+          icon = {"ok": "✅", "low": "⚠️", "error": "❌"}
+          rows = ["| Source | Entries | Status | Detail |", "|---|---:|---|---|"]
+          for s in h["sources"]:
+              st = icon[s["status"]] + ("" if s["required"] else " (optional)")
+              rows.append(f"| {s['source']} | {s['count']} | {st} | {s['detail'].replace('|', '/')} |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("## Data source health\n\n" + "\n".join(rows) + "\n")
+          bad = [s for s in h["sources"] if s["status"] != "ok"]
+          for s in bad:
+              level = "error" if s["required"] else "warning"
+              print(f"::{level}::{s['source']} {s['status']}: {s['detail']}")
+          raise SystemExit(0 if h["ok"] else 1)
+          PY
+
       - name: Fail run if snapshot was not saved
         if: steps.snapshot.outcome == 'failure'
         run: |
